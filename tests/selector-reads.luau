@@ -64,6 +64,32 @@ do
 	guarded:setAttribute(child,"live",nil)
 	expect("print","base")
 	guarded:destroy()
+
+	-- The first selector always matches. Its higher-specificity alternative
+	-- can beat a later rule once both attribute reads become true.
+	local alternative=choice(token("tag","div"),"alternative")
+	table.insert(alternative.selectors,{text="[a][b]",tokens={attr("a"),attr("b")},specificity={0,2,0}})
+	local site=root.createRoot({version=1,properties={},nodes={
+		alternative,choice(attr("fallback"),"fallback"),
+	}})
+	local item=site:add({tag="div",attributes={fallback=""}})
+	local function selected(value)
+		assert(site:flushSync())
+		assert(site:getComputedStyle(item).variables["--choice"][1].value==value,"stale selector specificity")
+		return site._cascadeResults[item][""].selection.indices
+	end
+	local indices=selected("fallback")
+	site:setAttribute(item,"b","")
+	site:setAttribute(item,"a","")
+	assert(selected("alternative")==indices,"attribute-only change rebuilt candidate index")
+	site:setAttribute(item,"b",nil)
+	assert(selected("fallback")==indices,"new dependency was not retained")
+	site:setAttribute(item,"a",nil)
+	site:setAttribute(item,"fallback",nil)
+	assert(selected("alternative")==indices,"batched changes rebuilt candidate index")
+	site:update(item,{className="changed"})
+	assert(selected("alternative")~=indices,"class mutation reused old candidate index")
+	site:destroy()
 end
 local nth = pseudo("nth-child")
 nth.nth = {a=0,b=2,of={branch(attr("selected"))}}

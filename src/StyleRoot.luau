@@ -929,6 +929,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					while scope.parent do
 						scope = scope.parent
 					end
+					local changedFields: { [string]: boolean }? = nil
 					if cached and (fullInvalidation or inputInvalidation or cascadeTargets[target]) then
 						if not cached.inputs or cached.scope ~= scope then
 							cached = nil
@@ -943,15 +944,27 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 									end
 									-- Include reads from unsuccessful selectors: a changed
 									-- predicate can make a previously losing rule win.
-									local relevant = false
 									local reads = cached.reads[input]
 									for field, changed in delta.fields do
-										if changed > version and reads and reads[field] then relevant = true; break end
+										if changed <= version or not reads or not reads[field] then continue end
+										if field == "#children" or field == "@dir" then
+											cached = nil
+											break
+										end
+										local fields = changedFields or {}
+										fields[field] = true
+										changedFields = fields
 									end
-									if relevant then cached = nil; break end
+									if not cached then break end
 								end
 							end
 						end
+					end
+					local refresh: CascadeResult? = nil
+					if cached and changedFields then
+						if cached.selection and cached.tag == node.tag and cached.id == node.id
+							and cached.className == node.className then refresh = cached end
+						cached = nil
 					end
 					local replay: CascadeResult? = nil
 					if cached and cached.environment ~= self._environment then
@@ -1011,6 +1024,13 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						local inputs: { [Node]: number } = if proof and proof.inputs
 							then proof.inputs else { [node] = self._selectorVersions[node] }
 						local reads: { [Node]: { [string]: boolean } } = if proof then proof.reads else {}
+						if refresh and refresh.inputs then
+							-- Unchanged rules keep their observations. Retain a conservative
+							-- union until the next structural match, and publish only after
+							-- success so reentrant updates cannot advance an old proof.
+							for input in refresh.inputs do inputs[input] = self._selectorVersions[input] end
+							reads = table.clone(refresh.reads)
+						end
 						-- This observer only records reads, so conjunctive requirements
 						-- can reject an unrelated node before a relational traversal.
 						local matches: Cascade.Matches
@@ -1036,6 +1056,10 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 										if not fields then
 											fields = {}
 											reads[input] = fields
+										elseif refresh and fields == refresh.reads[input] then
+											if fields[field] and (not other or fields[other]) then return end
+											fields = table.clone(fields)
+											reads[input] = fields
 										end
 										fields[field] = true
 										if other then fields[other] = true end
@@ -1043,7 +1067,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 								end,
 								true,
 								plans,
-								selection
+								selection,
+								if refresh then refresh.selection else nil,
+								changedFields
 							)
 							if selection and selection.invalid then selection = nil end
 						end

@@ -119,6 +119,16 @@ local function collectStates(tokens: { Token }, states: { [string]: boolean })
 	end
 end
 
+-- Union all alternatives, including :has(), negations and nth-child(of ...).
+-- A later state change can promote a previously losing specificity.
+function StateInvalidation.ruleFields(selectors: { Types.Selector }): { [string]: boolean }
+	local fields = {}
+	for _, selector in selectors do
+		collectStates(selector.tokens, fields)
+	end
+	return fields
+end
+
 function StateInvalidation.prepare(sheet: Types.PreparedSheet): ({ [string]: boolean }, Targets)
 	local scoped: { [string]: boolean } = {}
 	for _, state in Selectors.stateDependencies do

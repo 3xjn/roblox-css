@@ -5,6 +5,7 @@ local Types = require(script.Parent.Types)
 local Selectors = require(script.Parent.Selectors)
 local Shorthands = require(script.Parent.Shorthands)
 local SelectorIndex = require(script.Parent.SelectorIndex)
+local StateInvalidation = require(script.Parent.StateInvalidation)
 local Keyframes = require(script.Parent.Keyframes)
 
 type Layer = { order: { string }, children: { [string]: Layer } }
@@ -108,6 +109,7 @@ function Cascade.prepare(sheet: Types.Stylesheet, diagnose: Types.Diagnose): Typ
 				end
 				table.insert(result.rules, {
 					selectors = selectors,
+					selectorFields = StateInvalidation.ruleFields(selectors),
 					declarations = declarations,
 					layer = layerPath(layers, names),
 					conditions = conditions,
@@ -504,7 +506,9 @@ function Cascade.matchRules(
 	observe: Selectors.Observer?,
 	anchorsFirst: boolean?,
 	plans: MatchPlans?,
-	selection: Selection?
+	selection: Selection?,
+	previous: Selection?,
+	changed: { [string]: boolean }?
 ): (Matches, MatchPlan?)
 	local candidates: { [string]: { Winner } } = {}
 	local groups: { { Winner } }? = if plans then {} else nil
@@ -515,25 +519,43 @@ function Cascade.matchRules(
 	end
 	local order = 0
 	local selectorIndex = sheet.selectorIndex
-	local indices: { number } = {}
-	if selectorIndex then
+	local indices: { number }
+	if not (changed and selection and plans and selectorIndex) then previous = nil end
+	if previous then
+		indices = previous.indices
+	elseif selectorIndex then
 		indices = SelectorIndex.candidates(selectorIndex, node, pseudoElement, if anchorsFirst then observe else nil)
 	else
+		indices = {}
 		for index in sheet.rules do
 			table.insert(indices, index)
 		end
 	end
+	if selection then selection.indices = indices end
 	for _, index in indices do
 		local rule = sheet.rules[index]
 		if selectorIndex then
 			order = selectorIndex.declarationOffsets[index]
 		end
-		local enabled = enabledFor(rule, node, matchCondition, diagnose)
+		local enabled = #rule.conditions == 0 or enabledFor(rule, node, matchCondition, diagnose)
 		if selection and not rule.candidates then
 			selection.invalid = true
 			selection = nil
 		end
-		if selection and #rule.conditions > 0 then table.insert(selection.indices, index) end
+		if previous and changed and selection and groups and rule.selectorFields then
+			local dirty = false
+			for field in changed do
+				if rule.selectorFields[field] then dirty = true; break end
+			end
+			if not dirty then
+				local group = previous.groups[index]
+				if group then
+					selection.groups[index] = group
+					if enabled then table.insert(groups, group) end
+				end
+				continue
+			end
+		end
 		local specificity: { number }? = nil
 		if enabled or selection then
 			for _, selector in rule.selectors do
@@ -565,7 +587,6 @@ function Cascade.matchRules(
 		end
 		if prepared then
 			if selection then
-				if #rule.conditions == 0 then table.insert(selection.indices, index) end
 				selection.groups[index] = prepared
 			end
 			if not enabled then

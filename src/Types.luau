@@ -166,6 +166,7 @@ export type CascadeCandidate = {
 
 export type PreparedRule = {
 	selectors: { Selector },
+	selectorFields: { [string]: boolean }?,
 	declarations: { Declaration },
 	layer: { number },
 	conditions: { Condition },
