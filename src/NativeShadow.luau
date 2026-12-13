@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local NativeColors = require(script.Parent.NativeColors)
@@ -51,6 +52,26 @@ type SharedRaster = { image: EditableImage, references: number }
 -- Only live, immutable rasters are shared. The last view releases the image;
 -- inactive states and animation samples never accumulate in a global cache.
 local sharedRasters: { [string]: SharedRaster } = {}
+-- Keep only the bytes of recently uploaded static shadows across unmounts.
+-- Never retain EditableImages, view workspaces or intermediate animation frames.
+local byteLimit = 2 * 1024 * 1024
+local recent: { [string]: buffer } = {}
+local order: { string } = {}
+local bytes = 0
+local function retain(key: string, data: buffer)
+	local size = buffer.len(data)
+	if size > byteLimit or recent[key] then return end
+	while bytes + size > byteLimit or #order >= 32 do
+		local oldest = assert(table.remove(order, 1))
+		bytes -= buffer.len(recent[oldest])
+		recent[oldest] = nil
+	end
+	local copy = buffer.create(size)
+	buffer.copy(copy, 0, data)
+	recent[key] = copy
+	table.insert(order, key)
+	bytes += size
+end
 local available: boolean? = nil
 local scale = ShadowSlice.sampleScale
 local function finite(n: number): boolean
@@ -524,9 +545,14 @@ local function write(
 	local image: EditableImage? = if entry then entry.image else nil
 	local reuse = false
 	if not image then
-		local data, failure = view.rasterize(view, spec, p, width, height)
-		if not data then
-			return false, failure
+		local data = if share then recent[p.key] else nil
+		if data then
+			table.remove(order, assert(table.find(order, p.key)))
+			table.insert(order, p.key)
+		else
+			local pixelsData, failure = view.rasterize(view, spec, p, width, height)
+			if not pixelsData then return false, failure end
+			data = pixelsData
 		end
 		-- A shared texture is immutable, even when this view is its last user.
 		-- Animated samples must first acquire a private writable image.
@@ -547,6 +573,7 @@ local function write(
 			end
 			return false, tostring(writeFailure)
 		end
+		if share then retain(p.key, data) end
 	end
 	local target = assert(image)
 	local ok, err = pcall(function()
