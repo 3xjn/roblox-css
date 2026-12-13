@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -15,6 +16,7 @@ local TextMeasurement = require(script.Parent.TextMeasurement)
 local NativeTextMeasurement = require(script.Parent.NativeTextMeasurement)
 local TextLine = require(script.Parent.TextLine)
 local SceneCache = require(script.Parent.SceneCache)
+local LayoutTransitions = require(script.Parent.LayoutTransitions)
 local Profiler = require(script.Parent.Profiler)
 local WorkQueue = require(script.Parent.WorkQueue)
 local BoxModel = require(script.Parent.BoxModel)
@@ -191,6 +193,7 @@ function NativeHost.new(parent: GuiObject, stylesheet: Types.Stylesheet, options
 			return styles:getComputedPseudoStyle(node, name)
 		end,
 		_renderer = nil :: SceneRenderer.Renderer?,
+		_layoutMotion = nil :: LayoutTransitions.Manager?,
 		_environment = environment(settings.environment),
 		_viewport = Vector2.zero,
 		_nodes = {} :: { [Types.Node]: boolean },
@@ -208,6 +211,9 @@ function NativeHost.new(parent: GuiObject, stylesheet: Types.Stylesheet, options
 		_layoutRevision = 0,
 		_lastFailure = nil :: string?,
 	}, NativeHost)
+	if not options.scene then
+		self._layoutMotion = LayoutTransitions.create(mount, function() self:invalidateScene(false) end)
+	end
 	self._renderer = SceneRenderer.create(mount, fonts, {
 		onProfile = options.onProfile,
 		observeTextBounds = captureMeasurements,
@@ -380,6 +386,8 @@ function NativeHost._flush(self: Host)
 				end
 				snapshot.styles[node] = style
 			end
+			local motion = self._layoutMotion
+			local commitLengths = if motion then motion.prepare(snapshot) else nil
 			local animations: { [Types.Node]: SceneAnimations.Data } = {}
 			snapshot.animations = animations
 			local function resolveAnimation(
@@ -451,6 +459,7 @@ function NativeHost._flush(self: Host)
 				end
 				self._committedPresentation = presentation
 			end
+			if commitLengths then commitLengths(plan) end
 			self._lastFailure = nil
 			self._committedSceneRevision = sceneRevision
 			if self._styles:getRevision() == revision then
@@ -466,6 +475,7 @@ function NativeHost._flush(self: Host)
 			return nil
 		end)
 	end))
+	if self._layoutMotion then self._layoutMotion.discard() end
 	self._textMeasurements:endPass(
 		waitingForText
 			and not self._destroyed
@@ -620,7 +630,8 @@ function NativeHost.invalidateTextMeasurements(self: Host)
 end
 
 function NativeHost.getComputedStyle(self: Host, node: Types.Node): Types.ComputedStyle?
-	return if self._nodes[node] then self._styles:getComputedStyle(node) else nil
+	local target = if self._nodes[node] then self._styles:getComputedStyle(node) else nil
+	return if self._layoutMotion then self._layoutMotion.style(node, target) else target
 end
 
 function NativeHost.getResolvedProperty(self: Host, key: SceneTypes.Key, name: string): (string?, string?)
@@ -666,7 +677,9 @@ function NativeHost.getLayoutBox(self: Host, key: SceneTypes.Key): BoxModel.Geom
 end
 
 function NativeHost.getPlaybacks(self: Host, key: SceneTypes.Key, subtree: boolean?): { Playback.Handle }
-	return if self._renderer and not self._destroyed then self._renderer:getPlaybacks(key, subtree) else {}
+	local result = if self._renderer and not self._destroyed then self._renderer:getPlaybacks(key, subtree) else {}
+	if self._layoutMotion and type(key) == "table" then self._layoutMotion.playbacks(key, subtree, result) end
+	return result
 end
 
 function NativeHost.getOwner(self: Host, target: Instance): Types.Node?
@@ -687,6 +700,7 @@ function NativeHost._release(self: Host, destroyMount: boolean)
 		return
 	end
 	self._destroyed = true
+	if self._layoutMotion then self._layoutMotion.destroy(); self._layoutMotion = nil end
 	if self._workQueue then
 		self._workQueue:destroy()
 		self._workQueue = nil
@@ -743,6 +757,7 @@ export type Host = typeof(setmetatable(
 		_anonymousStyle: (Types.Node) -> (Types.ComputedStyle?, string?),
 		_pseudoStyle: (Types.Node, string) -> Types.ComputedStyle?,
 		_renderer: SceneRenderer.Renderer?,
+		_layoutMotion: LayoutTransitions.Manager?,
 		_environment: Conditions.Environment,
 		_viewport: Vector2,
 		_nodes: { [Types.Node]: boolean },

@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local TextContent = require(script.Parent.TextContent)
@@ -280,6 +281,24 @@ function TextMeasurement._schedule(self: Cache, nextTurn: boolean?)
 	end
 end
 
+local synchronousFaces: {[string]: Enum.Font}? = nil
+local function faceKey(font: Font): string
+	return font.Family .. "/" .. font.Weight.Name .. "/" .. font.Style.Name
+end
+local function synchronousFace(font: Font): Enum.Font
+	if not synchronousFaces then
+		local faces: {[string]: Enum.Font} = {}
+		for _, item in Enum.Font:GetEnumItems() do
+			if item ~= Enum.Font.Unknown then
+				local ok, face = pcall(Font.fromEnum, item)
+				if ok then faces[faceKey(face)] = item end
+			end
+		end
+		synchronousFaces = faces
+	end
+	return (synchronousFaces :: {[string]: Enum.Font})[faceKey(font)] or Enum.Font.SourceSans
+end
+
 function TextMeasurement.get(self: Cache, text: string, shape: Shape): (Vector2?, string?)
 	if self._destroyed then
 		return nil, "text-measurement-cache-destroyed"
@@ -306,7 +325,7 @@ function TextMeasurement.get(self: Cache, text: string, shape: Shape): (Vector2?
 		self._synchronous = true
 		if not ok then error(problem, 0) end
 		local measured, bounds = pcall(function()
-			return game:GetService("TextService"):GetTextSize(value.text, value.size, Enum.Font.SourceSans, Vector2.new(1000000, 10000))
+			return game:GetService("TextService"):GetTextSize(value.text, value.size, synchronousFace(value.font), Vector2.new(1000000, 10000))
 		end)
 		if not measured then return nil, `native-text-measurement:{tostring(bounds)}` end
 		return bounds, nil
