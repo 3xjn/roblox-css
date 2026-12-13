@@ -20,7 +20,9 @@ export type ParentReads = {
 	-- Explicit inheritance can read even an inherits:false registration.
 	variables: { [string]: boolean }?,
 	-- Record missing names too, since a later declaration can replace a fallback.
-	substitutions: { [string]: boolean }?,
+	-- A string identifies one consumer whose entire specified value is
+	-- this variable. Any second, nested or indirect read widens it to true.
+	substitutions: { [string]: boolean | string }?,
 }
 type ValueEntry = {
 	declaration: Types.Declaration,
@@ -287,9 +289,13 @@ function Variables.compute(
 	local restartName: string? = nil
 	local restartDeclaration: Types.Declaration? = nil
 	local resolveVariable: (string) -> { Token }?
-	local substitute: ({ Token }) -> ({ Token }?, string?)
+	local substitute: ({ Token }, string?) -> ({ Token }?, string?)
+	local function observe(name: string, property: string?)
+		local reads = parentReads and parentReads.substitutions
+		if reads then reads[name] = if property and not reads[name] then property else true end
+	end
 
-	substitute = function(tokens: { Token }): ({ Token }?, string?)
+	substitute = function(tokens: { Token }, property: string?): ({ Token }?, string?)
 		local output: { Token }? = nil
 		for index, token in tokens do
 			local part = token
@@ -298,7 +304,7 @@ function Variables.compute(
 				if not name then
 					return nil, nil
 				end
-				if parentReads and parentReads.substitutions then parentReads.substitutions[name] = true end
+				observe(name, if #tokens == 1 and not fallback then property else nil)
 				local replacement = resolveVariable(name)
 				if pendingVariables[name] then
 					return tokens, pendingVariables[name]
@@ -479,7 +485,14 @@ function Variables.compute(
 				end
 				if same then
 					if parentReads and parentReads.substitutions then
-						for name in retained.dependencies do parentReads.substitutions[name] = true end
+						for name in retained.dependencies do
+							local token = original.tokens[1]
+							local args = token and token.children
+							local direct = not original.shorthand and #original.tokens == 1
+								and token.kind == "function" and string.lower(token.value) == "var"
+								and args and #args == 1 and args[1].kind == "word" and args[1].value == name
+							observe(name, if direct then property else nil)
+						end
 					end
 					result.properties[property] = retained.tokens
 					result.priorities[property] = original.priority
@@ -493,7 +506,8 @@ function Variables.compute(
 				if declaration.priority then
 					result.priorities[property] = declaration.priority
 				end
-				local tokens, substitutionFailure = substitute(declaration.tokens)
+				local tokens, substitutionFailure = substitute(declaration.tokens,
+					if declaration == original and not declaration.shorthand then property else nil)
 				if substitutionFailure then
 					result.properties[property] = tokens or declaration.tokens
 					result.unresolved[property] = substitutionFailure

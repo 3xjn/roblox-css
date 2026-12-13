@@ -1,6 +1,7 @@
 --!strict
 
 local Types = require(script.Parent.Types)
+local SceneAnimations = require(script.Parent.SceneAnimations)
 local sameTokens = require(script.Parent.LayoutStyles).sameTokens
 local SceneDependencies = {}
 
@@ -9,6 +10,8 @@ local SceneDependencies = {}
 -- Never use this identity for layout, computed style or event queries.
 local paintBases: { [Types.ComputedStyle]: Types.ComputedStyle } = setmetatable({}, {__mode = "k"}) :: any
 function SceneDependencies.insetProjection(style: Types.ComputedStyle, base: Types.ComputedStyle)
+	-- Keyframes can substitute variables independently of the cascade.
+	if style.variables ~= base.variables and SceneAnimations.has(style) then return end
 	paintBases[style] = paintBases[base] or base
 end
 

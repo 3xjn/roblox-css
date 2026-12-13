@@ -314,7 +314,7 @@ end
 -- Bind each winning percentage to its original inline declaration slot.
 -- The physical destination comes from the resolved cascade, including
 -- writing-mode remapping. Only six longhands preserve percentages verbatim.
-local function percentageTargets(entry: CascadeResult): { [number]: string }
+local function percentageTargets(entry: CascadeResult, registrations: { [string]: Types.Registration }): { [number]: string }
 	local targets: { [number]: string } = {}
 	local physical, computed, inline = entry.physical, entry.computed, entry.inlineCandidates
 	if not physical or not computed or not inline then return targets end
@@ -331,13 +331,35 @@ local function percentageTargets(entry: CascadeResult): { [number]: string }
 			targets[slot] = name
 		end
 	end
+	-- A winning unregistered custom property can feed a physical slot
+	-- directly. Nested values, shorthand expansion, fallback, multiple
+	-- consumers and rollback do not carry a single substitution witness.
+	local reads = entry.parentReads and entry.parentReads.substitutions
+	if reads then
+		for slot, candidate in inline do
+			local declaration = candidate.declaration
+			local key = declaration.property
+			local name = reads[key]
+			if type(name) ~= "string" or registrations[key] or not table.find(LayoutStyles.percentageFields, name)
+				or key:sub(1,2) ~= "--" or #declaration.tokens ~= 1 or declaration.tokens[1].kind ~= "percentage"
+			then continue end
+			local winner = physical[key]
+			if winner and winner.tokens == declaration.tokens and winner.priority and winner.priority.inline
+				and winner.priority.order == slot and computed.variables[key] and computed.properties[name]
+				and sameTokens(computed.variables[key], declaration.tokens)
+				and sameTokens(computed.properties[name], declaration.tokens) then
+				targets[slot] = name
+			end
+		end
+	end
 	return targets
 end
 
 -- Keep the original cascade and computed snapshot paired. Returning to a
 -- previous value, changing axes or invalidating a selector can always start
 -- from that same snapshot without replaying a stale remap or rollback.
-local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCandidate }): ComputedStyle?
+local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCandidate },
+	registrations: { [string]: Types.Registration }): ComputedStyle?
 	local before, old = entry.inlineCandidates, entry.computed
 	if not before or #before ~= #after or not old or not entry.physical
 		or next(old.unresolved) or next(old.unresolvedVariables or {}) then return nil end
@@ -350,7 +372,7 @@ local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCa
 			or prior.priority.order ~= candidate.priority.order or a.shorthand or b.shorthand then return nil end
 		if sameTokens(a.tokens, b.tokens) then continue end
 		if #b.tokens ~= 1 or b.tokens[1].kind ~= "percentage" then return nil end
-		local targets = entry.percentageTargets or percentageTargets(entry)
+		local targets = entry.percentageTargets or percentageTargets(entry, registrations)
 		entry.percentageTargets = targets
 		local name = targets[i]
 		if not name then return nil end
@@ -358,6 +380,10 @@ local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCa
 		if not result then
 			result = table.clone(old)
 			result.properties = table.clone(old.properties)
+		end
+		if b.property:sub(1,2) == "--" then
+			if result.variables == old.variables then result.variables = table.clone(old.variables) end
+			result.variables[b.property] = b.tokens
 		end
 		result.properties[name] = b.tokens
 	end
@@ -372,7 +398,7 @@ local function sameStyle(a: ComputedStyle?, b: ComputedStyle): boolean
 	if a == b then return true end
 	if a then
 		local projected = LayoutStyles.sameProjection(a, b, nil, nil)
-		if projected ~= nil then return projected end
+		if projected ~= nil then return projected and sameMap(a.variables, b.variables) end
 	end
 	return a ~= nil
 		and sameMap(a.properties, b.properties)
@@ -424,14 +450,21 @@ local function parentDelta(cache: ParentDeltas, a: ComputedStyle, b: ComputedSty
 	local delta: ParentDelta = {
 		before = a, properties = {}, presenceChanged = false, variables = {}, failures = {},
 	}
-	for property in a.properties do
-		if b.properties[property] == nil then delta.presenceChanged = true end
-		if not sameParentProperty(a, b, property) then delta.properties[property] = true end
-	end
-	for property in b.properties do
-		if a.properties[property] == nil then
-			delta.presenceChanged = true
-			delta.properties[property] = true
+	local projected = LayoutStyles.sameProjection(a, b, nil, nil)
+	if projected == false then
+		for _, property in LayoutStyles.percentageFields do
+			if not sameParentProperty(a, b, property) then delta.properties[property] = true end
+		end
+	elseif projected == nil then
+		for property in a.properties do
+			if b.properties[property] == nil then delta.presenceChanged = true end
+			if not sameParentProperty(a, b, property) then delta.properties[property] = true end
+		end
+		for property in b.properties do
+			if a.properties[property] == nil then
+				delta.presenceChanged = true
+				delta.properties[property] = true
+			end
 		end
 	end
 	for name, tokens in a.variables do
@@ -491,7 +524,7 @@ local function sameParentInputs(
 	-- This proof preserves the variable map, property presence, typography
 	-- and axes. Explicit inheritance may resolve a logical name through a
 	-- physical slot, so keep its ordinary lookup comparison below.
-	if not next(reads.lookups) then
+	if previous.variables == parent.variables and not next(reads.lookups) then
 		local projected = LayoutStyles.sameProjection(previous, parent, nil, reads.properties)
 		if projected ~= nil then return projected end
 	end
@@ -632,6 +665,10 @@ local function reinheritStyle(
 		if result == computed then result = table.clone(computed) end
 		result.variables = table.clone(computed.variables)
 		for name in changes do result.variables[name] = parent.variables[name] end
+		if result.properties == computed.properties then
+			LayoutStyles.recordProjection(result, computed)
+			SceneDependencies.insetProjection(result, computed)
+		end
 	end
 	return result, nextReads
 end
@@ -988,7 +1025,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						and cached.rootFontSize == rootFontSize and cached.rootLineHeight == rootLineHeight
 						and sameMetrics(cached.parentMetrics, parentMetrics)
 						and (not fonts or Fonts.hasDefaultMetrics(fonts)) then
-						local projected = projectPercentages(cached, inline)
+						local projected = projectPercentages(cached, inline, self._sheet.registrations)
 						if projected then return projected, cached.metrics end
 					end
 					if

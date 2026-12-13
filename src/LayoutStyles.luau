@@ -52,8 +52,8 @@ end
 
 LayoutStyles.sameTokens = sameTokens
 
--- A projected snapshot differs from its immutable cascade result only in
--- these existing physical slots. Never chain snapshots across updates.
+-- Only these physical slots can differ for layout. Inheritance and CSSOM
+-- must separately compare custom properties, which can also change.
 local percentageBases: { [Types.ComputedStyle]: Types.ComputedStyle } = setmetatable({}, { __mode = "k" }) :: any
 local percentageFields = table.freeze({ "width", "height", "left", "right", "top", "bottom" })
 LayoutStyles.percentageFields = percentageFields
