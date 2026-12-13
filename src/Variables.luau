@@ -28,6 +28,11 @@ type ValueEntry = {
 	tokens: { Token },
 }
 export type ValueCache = { entries: { [string]: ValueEntry } }
+-- Scoped to one stylesheet flush. Parent snapshots are immutable during
+-- resolution. Children always own their maps, including pending failures.
+export type InheritanceCache = {
+	[Types.ComputedStyle]: { values: { [string]: { Token } }, pending: { [string]: string } },
+}
 
 -- Registered initial values are independent of the node and its environment.
 -- Keep this snapshot with its prepared stylesheet, not in a process-wide cache.
@@ -159,18 +164,20 @@ function Variables.compute(
 	defaults: Defaults?,
 	parentReads: ParentReads?,
 	baseVariables: Types.ComputedStyle?,
-	valueCache: ValueCache?
+	valueCache: ValueCache?,
+	inheritance: InheritanceCache?
 ): Types.ComputedStyle
 	local prepared = defaults or Variables.prepareDefaults(registrations)
 	local definitions: { [string]: Types.PropertyMetadata } = metadata or {}
 	local initialProperties = if prepared.propertyMetadata == definitions then prepared.initialProperties else nil
+	local inherited = if inheritance and parent and not baseVariables then inheritance[parent] else nil
 	local result: Types.ComputedStyle = {
 		properties = if initialProperties then table.clone(initialProperties) else {},
-		variables = {},
+		variables = if inherited then table.clone(inherited.values) else {},
 		priorities = {},
 		unresolved = {},
 	}
-	local pendingVariables: { [string]: string } = {}
+	local pendingVariables: { [string]: string } = if inherited then table.clone(inherited.pending) else {}
 	result.unresolvedVariables = pendingVariables
 	local parentPending = if parent then parent.unresolvedVariables or {} else {}
 	local initialValues, initialPending = prepared.values, prepared.pending
@@ -192,7 +199,7 @@ function Variables.compute(
 		for name, failure in baseVariables.unresolvedVariables or {} do
 			pendingVariables[name] = failure
 		end
-	else
+	elseif not inherited then
 		for name, tokens in parentVariables do
 			local registration = registrations[name]
 			if not registration or registration.inherits then
@@ -205,6 +212,10 @@ function Variables.compute(
 				result.variables[name] = initialValues[name]
 				pendingVariables[name] = initialPending[name]
 			end
+		end
+		if inheritance and parent then
+			-- Capture before local declarations, explicit inherit and rollback.
+			inheritance[parent] = { values = table.clone(result.variables), pending = table.clone(pendingVariables) }
 		end
 	end
 	local locals: { [string]: { Token } } = {}
@@ -416,7 +427,8 @@ function Variables.compute(
 			prepared,
 			parentReads,
 			baseVariables,
-			valueCache
+			valueCache,
+			inheritance
 		)
 	end
 	for name in locals do

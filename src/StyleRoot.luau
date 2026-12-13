@@ -851,6 +851,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					conditionValues[condition] = matched
 					return matched
 				end
+				local inheritance: Variables.InheritanceCache? = if trackCascades then {} else nil
 				local function calculateStyle(
 					node: Node,
 					parent: ComputedStyle?,
@@ -1038,7 +1039,10 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 								metadata,
 								rollback,
 								propertyDefaults(self, metadata),
-								parentReads
+								parentReads,
+								nil,
+								nil,
+								inheritance
 							)
 						else
 							-- Inherited computed axes do not rebind to child variables.
@@ -1085,7 +1089,8 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						propertyDefaults(self, metadata),
 						parentReads,
 						nil,
-						valueCache
+						valueCache,
+						inheritance
 					)
 					if not pseudoElement and not computed.priorities.display and not computed.unresolved.display then
 						computed.properties.display = self._displayDefaults[node.tag] or computed.properties.display
@@ -1146,6 +1151,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						for _, child in table.clone(node.children) do
 							visit(child, previous, rootFontSize, rootLineHeight, metrics, false)
 						end
+						if inheritance then inheritance[previous] = nil end
 						return
 					end
 					local computed, currentMetrics =
@@ -1205,6 +1211,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					for _, child in table.clone(node.children) do
 						visit(child, computed, rootFontSize, rootLineHeight, currentMetrics, not unchanged)
 					end
+					-- Only descendants can use this template. Release each branch
+					-- as we return so storage scales with depth during a full flush.
+					if inheritance then inheritance[computed] = nil end
 				end
 				for _, node in table.clone(self._roots) do
 					local initialMetrics = self._options.initialFontMetrics
