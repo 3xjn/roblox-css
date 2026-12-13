@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -7,6 +8,7 @@ local LayoutStyles = {}
 local paint: { [string]: boolean } = {
 	color = true,
 	opacity = true,
+	cursor = true,
 	["pointer-events"] = true,
 	["background-color"] = true,
 	["box-shadow"] = true,

@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -5,6 +6,7 @@ local Fonts = require(script.Parent.Fonts)
 local SceneTypes = require(script.Parent.SceneTypes)
 local ScenePreparation = require(script.Parent.ScenePreparation)
 local NativeBox = require(script.Parent.NativeBox)
+local NativeCursor = require(script.Parent.NativeCursor)
 local NativeText = require(script.Parent.NativeText)
 local NativeList = require(script.Parent.NativeList)
 local NativeEditor = require(script.Parent.NativeEditor)
@@ -28,6 +30,8 @@ local ResolvedStyle = require(script.Parent.ResolvedStyle)
 type Record = {
 	node: Types.Node,
 	box: NativeBox.Box,
+	cursor: string?,
+	releaseCursor: (() -> ())?,
 	runs: { [SceneTypes.RunKey]: NativeText.View },
 	carrier: Frame?,
 	group: NativeClip.View?,
@@ -166,6 +170,7 @@ local function dispose(
 )
 	releaseAnimations(record, animations)
 	record.base, record.listMember = nil, nil
+	if record.releaseCursor then record.releaseCursor() end
 	if record.transform then
 		record.transform:destroy()
 		record.transform = nil
@@ -494,6 +499,7 @@ local function retainedView(
 		return false
 	end
 	return record.base == base
+		and record.cursor == box.cursor
 		and record.paint == box.nativePaint
 		and box.animation == nil
 		and record.animations == nil
@@ -861,6 +867,11 @@ function SceneRenderer.apply(
 			end
 			if not box.animation then
 				releaseAnimations(record, self._animations)
+			end
+			if record.cursor ~= box.cursor then
+				if record.releaseCursor then record.releaseCursor() end
+				record.cursor = box.cursor
+				record.releaseCursor = NativeCursor.bind(record.box.frame, box.cursor)
 			end
 			if box.kind == "button" then
 				record.box.frame:SetAttribute("CssPointerBlocked", box.pointerBlocked)

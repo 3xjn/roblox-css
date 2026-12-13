@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -40,6 +41,7 @@ export type Box = {
 	source: SceneTypes.Box,
 	kind: NativeBox.Kind,
 	pointerBlocked: boolean,
+	cursor: string?,
 	visible: boolean,
 	hiddenNativeAncestor: boolean,
 	geometry: BoxModel.Geometry,
@@ -1069,10 +1071,18 @@ function ScenePreparation.prepare(
 		if not nativePaint then
 			return nativeFailure
 		end
+		local cursor = word(style, "cursor", "auto")
+		-- Transparent native proxies can cover the entire viewport. Leave
+		-- cursor ownership to the visible controls beneath them.
+		if cursor == "auto" or opacity == 0 or not visible or hiddenNativeAncestor
+			or word(style, "pointer-events", "auto") == "none" then
+			cursor = nil
+		end
 		local prepared: Box = {
 			source = box,
 			kind = kind,
 			pointerBlocked = pointerBlocked,
+			cursor = cursor,
 			visible = visible,
 			hiddenNativeAncestor = hiddenNativeAncestor,
 			geometry = geometry,
