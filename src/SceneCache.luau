@@ -7,6 +7,7 @@ local SceneTypes = require(script.Parent.SceneTypes)
 local GeneratedContent = require(script.Parent.GeneratedContent)
 local SceneAnimations = require(script.Parent.SceneAnimations)
 local LayoutStyles = require(script.Parent.LayoutStyles)
+local StackProjection = require(script.Parent.StackProjection)
 
 type NodeState = {
 	parent: Types.Node?,
@@ -236,6 +237,17 @@ local function patchGeometry(plan: SceneTypes.Plan, boxes: { [SceneTypes.Key]: S
 	node: Types.Node, old: Types.ComputedStyle, style: Types.ComputedStyle, snapshot: SceneTypes.Snapshot): boolean
 	local box = plan.boxes[node]
 	if not box or box.node ~= node or boxes[node] ~= box then return false end
+	if box.resize and (LayoutStyles.sameExcept(old, style, "width") or LayoutStyles.sameExcept(old, style, "height")) then
+		-- Generated pseudo boxes are outside the logical children array.
+		if plan.lists and plan.lists[node] then return false end
+		for _, child in plan.boxes do if child.parent == node then return false end end
+		local x, y, width, height = box.resize(style)
+		if not x or not y or not width or not height then return false end
+		local copy = table.clone(box)
+		copy.x, copy.y, copy.width, copy.height = x, y, width, height
+		boxes[node] = copy
+		return true
+	end
 	local binding = box.reactive
 	if not binding then return false end
 	local tokens = style.properties[binding.property]
@@ -281,6 +293,7 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 	end
 	local nextPseudos = {}
 	local boxes: { [SceneTypes.Key]: SceneTypes.Box }? = nil
+	local heights: { [Types.Node]: boolean }? = nil
 	local unchanged = true
 	for node, before in previous.nodes do
 		if
@@ -298,9 +311,17 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 			return nil
 		end
 		if not sameLayout(previous.styles[node], snapshot.styles[node]) then
-			boxes = boxes or table.clone(previous.plan.boxes)
-			if not patchGeometry(previous.plan, boxes, node, previous.styles[node], snapshot.styles[node], snapshot) then
-				return nil
+			local source = previous.plan.boxes[node]
+			if source and not source.outOfFlow and LayoutStyles.sameExcept(previous.styles[node], snapshot.styles[node], "height") then
+				if boxes then return nil end
+				heights = heights or {}
+				heights[node] = true
+			else
+				if heights then return nil end
+				boxes = boxes or table.clone(previous.plan.boxes)
+				if not patchGeometry(previous.plan, boxes, node, previous.styles[node], snapshot.styles[node], snapshot) then
+					return nil
+				end
 			end
 		end
 		-- Native eligibility also reads disabled state independently of CSS.
@@ -381,6 +402,13 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		return nil
 	end
 	local plan = table.clone(previous.plan)
+	if heights then
+		local updated = StackProjection.apply(previous.plan, previous.styles, snapshot.styles, heights)
+		if not updated then return nil end
+		plan = updated
+		previous.geometry = {}
+		unchanged = false
+	end
 	if boxes then
 		plan.boxes = boxes
 		previous.geometry = {}

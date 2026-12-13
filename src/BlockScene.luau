@@ -2167,6 +2167,17 @@ function BlockScene.resolve(
 				used.x + containingOrigin.x - parentContentX, used.y + containingOrigin.y - parentContentY
 			laidOut.box.offsetX, laidOut.box.offsetY = 0, 0
 			local left = source.properties.left
+			if emptyLeaf and not absoluteContext.replaced and containing and containing == parentBox
+				and not absoluteContext.staticLeft and not absoluteContext.staticRight and not absoluteContext.staticTop
+				and not laidOut.box.baselines and not laidOut.box.runs then
+				local fixedMetrics = metrics
+				local dx, dy = containingOrigin.x - parentContentX, containingOrigin.y - parentContentY
+				laidOut.box.resize = function(nextStyle)
+					local rect = AbsolutePosition.resolve(nextStyle, fixedMetrics, absoluteContext)
+					if not rect then return nil, nil, nil, nil end
+					return rect.x + dx, rect.y + dy, rect.width, rect.height
+				end
+			end
 			if left and #left == 1 and left[1].kind == "percentage" and emptyFlow
 				and not absoluteContext.replaced and containing and containing == parentBox
 				and not absoluteContext.staticLeft and not absoluteContext.staticRight and not absoluteContext.staticTop then

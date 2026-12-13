@@ -37,6 +37,8 @@ export type GlyphRun = {
 export type Box = {
 	-- A formatter-proven, single-property expression for a used coordinate.
 	reactive: { property: string, resolve: (Types.ComputedStyle) -> number? }?,
+	-- An isolated positioned leaf can recompute its own used rectangle.
+	resize: ((Types.ComputedStyle) -> (number?, number?, number?, number?))?,
 	node: Types.Node,
 	owner: Types.Node?,
 	kind: NativeBox.Kind?,
