@@ -114,4 +114,40 @@ assert(tonumber(tree:getComputedStyle(shadow).properties.width[1].value) == 7)
 change(nil)
 assert(tonumber(tree:getComputedStyle(direct).properties.width[1].value) == 9)
 tree:destroy()
-return true
+
+-- A single provider changes every frame. Some siblings consume the value,
+-- and the others must still expose it without rerunning substitution.
+local siblings = root.createRoot(sheet, {
+	environment = {viewportWidth=1100, viewportHeight=720, initialFontSize=16, mediaType="screen"},
+	onProfile = function(sample)
+		if sample.phase == "style.values" then passes += 1 end
+	end,
+})
+local provider = siblings:add({tag="div"})
+local nodes = {}
+for i = 1, 48 do
+	nodes[i] = siblings:add({
+		tag="span",
+		inlineStyle=if i%8 == 0 then {declarations={declaration("width", ref("--gap"))}} else nil,
+	}, provider)
+end
+assert(siblings:flushSync())
+local costs = {}
+for i = 1, 36 do
+	local x = if i%2 == 1 then 12 else 20
+	passes = 0
+	local start = os.clock()
+	siblings:update(provider, {inlineStyle={declarations={declaration("--gap", px(x))}}})
+	assert(siblings:flushSync())
+	if i > 6 then table.insert(costs, (os.clock()-start)*1000) end
+	assert(passes == 7, "Expected only the provider and six consumers, got " .. passes)
+	for j, node in nodes do
+		local style = siblings:getComputedStyle(node)
+		assert(tonumber(style.variables["--gap"][1].value) == x)
+		if j%8 == 0 then assert(tonumber(style.properties.width[1].value) == x) end
+	end
+	if i%3 == 0 then task.wait() end
+end
+siblings:destroy()
+table.sort(costs)
+return {medianMs=(costs[15]+costs[16])/2, p95Ms=costs[29]}

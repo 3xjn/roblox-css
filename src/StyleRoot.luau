@@ -403,56 +403,74 @@ local function parentVariable(
 	return reads[name] == true or not registration or registration.inherits
 end
 
-local function sameParentVariables(
-	a: ComputedStyle,
-	b: ComputedStyle,
-	reads: { [string]: boolean }?,
-	registrations: { [string]: Types.Registration },
-	changes: { [string]: boolean }?
-): boolean
-	if not reads then
-		return sameMap(a.variables, b.variables)
-			and sameUnresolved(a.unresolvedVariables or {}, b.unresolvedVariables or {})
+-- Siblings and pseudos compare the same immutable parent snapshots. Share
+-- the differences, never a child's decision about what it inherits.
+type ParentDelta = {
+	before: ComputedStyle,
+	properties: { [string]: boolean },
+	presenceChanged: boolean,
+	variables: { [string]: boolean },
+	failures: { [string]: boolean },
+}
+type ParentDeltas = { [ComputedStyle]: ParentDelta }
+local function parentDelta(cache: ParentDeltas, a: ComputedStyle, b: ComputedStyle): ParentDelta
+	local saved = cache[b]
+	if saved and saved.before == a then return saved end
+	local delta: ParentDelta = {
+		before = a, properties = {}, presenceChanged = false, variables = {}, failures = {},
+	}
+	for property in a.properties do
+		if b.properties[property] == nil then delta.presenceChanged = true end
+		if not sameParentProperty(a, b, property) then delta.properties[property] = true end
+	end
+	for property in b.properties do
+		if a.properties[property] == nil then
+			delta.presenceChanged = true
+			delta.properties[property] = true
+		end
 	end
 	for name, tokens in a.variables do
-		if parentVariable(name, reads, registrations) then
-			local other = b.variables[name]
-			if not other or not sameTokens(tokens, other) then
-				if not changes then return false end
-				changes[name] = true
-			end
-		end
+		local other = b.variables[name]
+		if not other or not sameTokens(tokens, other) then delta.variables[name] = true end
 	end
 	for name in b.variables do
-		if a.variables[name] == nil and parentVariable(name, reads, registrations) then
-			if not changes then return false end
-			changes[name] = true
-		end
+		if a.variables[name] == nil then delta.variables[name] = true end
 	end
 	if a.unresolvedVariables then
-		for name, failure in a.unresolvedVariables do
-			if
-				parentVariable(name, reads, registrations)
-				and (not b.unresolvedVariables or b.unresolvedVariables[name] ~= failure)
-			then
-				return false
-			end
+		for name, reason in a.unresolvedVariables do
+			if not b.unresolvedVariables or b.unresolvedVariables[name] ~= reason then delta.failures[name] = true end
 		end
 	end
 	if b.unresolvedVariables then
 		for name in b.unresolvedVariables do
-			if
-				(not a.unresolvedVariables or a.unresolvedVariables[name] == nil)
-				and parentVariable(name, reads, registrations)
-			then
-				return false
-			end
+			if not a.unresolvedVariables or a.unresolvedVariables[name] == nil then delta.failures[name] = true end
+		end
+	end
+	cache[b] = delta
+	return delta
+end
+
+local function sameParentVariables(
+	delta: ParentDelta,
+	reads: { [string]: boolean }?,
+	registrations: { [string]: Types.Registration },
+	changes: { [string]: boolean }?
+): boolean
+	if not reads then return not next(delta.variables) and not next(delta.failures) end
+	for name in delta.failures do
+		if parentVariable(name, reads, registrations) then return false end
+	end
+	for name in delta.variables do
+		if parentVariable(name, reads, registrations) then
+			if not changes then return false end
+			changes[name] = true
 		end
 	end
 	return true
 end
 
 local function sameParentInputs(
+	deltas: ParentDeltas,
 	cached: CascadeResult,
 	parent: ComputedStyle?,
 	registrations: { [string]: Types.Registration }
@@ -472,23 +490,12 @@ local function sameParentInputs(
 		local projected = LayoutStyles.sameProjection(previous, parent, nil, reads.properties)
 		if projected ~= nil then return projected end
 	end
-	if not sameParentVariables(previous, parent, reads.variables, registrations) then
+	local delta = parentDelta(deltas, previous, parent)
+	if delta.presenceChanged or not sameParentVariables(delta, reads.variables, registrations) then
 		return false
 	end
-	-- A new inherited property may not have been read by the prior computation.
-	-- Keep the ordinary path whenever either property's presence set changes.
-	for property in previous.properties do
-		if parent.properties[property] == nil then
-			return false
-		end
-	end
-	for property in parent.properties do
-		if previous.properties[property] == nil then
-			return false
-		end
-	end
 	for property in reads.properties do
-		if not sameParentProperty(previous, parent, property) then
+		if delta.properties[property] or previous.unresolved[property] ~= parent.unresolved[property] then
 			return false
 		end
 	end
@@ -532,6 +539,7 @@ end
 -- Referenced variables, font inputs or parent lookups, and local winners for a
 -- changed inherited field, retain the ordinary path. Old snapshots stay intact.
 local function reinheritStyle(
+	deltas: ParentDeltas,
 	cached: CascadeResult,
 	parent: ComputedStyle,
 	metadata: { [string]: Types.PropertyMetadata },
@@ -544,10 +552,11 @@ local function reinheritStyle(
 		or not computed
 		or not reads
 		or not reads.substitutions
-		or not sameParentVariables(previous, parent, reads.variables, registrations, changes)
 	then
 		return nil, nil
 	end
+	local delta = parentDelta(deltas, previous, parent)
+	if not sameParentVariables(delta, reads.variables, registrations, changes) then return nil, nil end
 	-- An unconsumed variable still flows to descendants and CSSOM. Only
 	-- project plain inheritance. Registered defaults, local shadowing,
 	-- pending failures and explicit reads require full substitution.
@@ -611,15 +620,8 @@ local function reinheritStyle(
 		end
 		return true
 	end
-	for property in previous.properties do
-		if not sameParentProperty(previous, parent, property) and not inherit(property) then
-			return nil, nil
-		end
-	end
-	for property in parent.properties do
-		if previous.properties[property] == nil and not inherit(property) then
-			return nil, nil
-		end
+	for property in delta.properties do
+		if not inherit(property) then return nil, nil end
 	end
 	if next(changes) then
 		if result == computed then result = table.clone(computed) end
@@ -885,6 +887,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					return matched
 				end
 				local inheritance: Variables.InheritanceCache? = if trackCascades then {} else nil
+				local deltas: ParentDeltas = {}
 				local function calculateStyle(
 					node: Node,
 					parent: ComputedStyle?,
@@ -948,12 +951,12 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						and cached.rootLineHeight == rootLineHeight
 						and sameMetrics(cached.parentMetrics, parentMetrics)
 					then
-						if sameParentInputs(cached, parent, self._sheet.registrations) then
+						if sameParentInputs(deltas, cached, parent, self._sheet.registrations) then
 							cached.parent = parent
 							return cached.computed, cached.metrics
 						elseif parent and (not fonts or Fonts.hasDefaultMetrics(fonts)) then
 							local inherited, reads =
-								reinheritStyle(cached, parent, self._sheet.properties, self._sheet.registrations)
+								reinheritStyle(deltas, cached, parent, self._sheet.properties, self._sheet.registrations)
 							if inherited then
 								cached.parent, cached.computed, cached.parentReads = parent, inherited, reads
 								return inherited, cached.metrics
@@ -998,7 +1001,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							and old.tag == node.tag and old.id == node.id and old.className == node.className
 							and old.rootFontSize == rootFontSize and old.rootLineHeight == rootLineHeight
 							and sameMetrics(old.parentMetrics, parentMetrics) and sameMatches(old.matches, matches)
-							and sameParentInputs(old, parent, self._sheet.registrations) then
+							and sameParentInputs(deltas, old, parent, self._sheet.registrations) then
 							-- The output stayed constant, but short-circuiting may now
 							-- observe different branches. Publish the new dependencies.
 							observeInputs(self, node, old.inputs, inputs)
@@ -1249,6 +1252,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					-- Only descendants can use this template. Release each branch
 					-- as we return so storage scales with depth during a full flush.
 					if inheritance then inheritance[computed] = nil end
+					deltas[computed] = nil
 				end
 				for _, node in table.clone(self._roots) do
 					local initialMetrics = self._options.initialFontMetrics

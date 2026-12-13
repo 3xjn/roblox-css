@@ -20,11 +20,21 @@ do
 	local parent = root:add({tag="div"})
 	local child = root:add({tag="span",inlineStyle=toInline(normalize({width="inherit",left="inherit"}))},parent)
 	local sibling = root:add({tag="span"},parent)
+	local overridden = root:add({tag="span",inlineStyle=toInline(normalize({color="#00ff00",width="5px"}))},parent)
+	local descendant = root:add({tag="span"},sibling)
+	local initialOverride
 	local function change(width,left,color)
 		root:update(parent,{inlineStyle=toInline(normalize({width=width,left=left,color=color or "#ff0000"}))})
 		assert(root:flushSync())
 		local current = root:getComputedStyle(parent)
 		local inherited = root:getComputedStyle(child)
+		local own = root:getComputedStyle(overridden)
+		initialOverride = initialOverride or own
+		assert(layout.sameTokens(own.properties.color,initialOverride.properties.color))
+		assert(layout.sameTokens(own.properties.width,initialOverride.properties.width))
+		for _,node in {child,sibling,descendant} do
+			assert(layout.sameTokens(root:getComputedStyle(node).properties.color,current.properties.color))
+		end
 		for _,field in {"width","left"} do
 			assert(layout.sameTokens(inherited.properties[field],current.properties[field]),"stale "..field)
 		end
@@ -46,6 +56,8 @@ do
 	assert(layout.sameProjection(original,fresh,nil,nil)==nil and recolored~=untouched)
 	local pixels = change("70px","10%","#0000ff")
 	assert(layout.sameProjection(fresh,pixels,nil,nil)==nil)
+	change("35px","20px","#ff0000")
+	change("70px","10%","#0000ff")
 	root:destroy()
 end
 local root = Instance.new("ScreenGui")
