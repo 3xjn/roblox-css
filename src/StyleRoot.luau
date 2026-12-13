@@ -62,6 +62,7 @@ type CascadeResult = {
 	states: { [string]: boolean },
 	parentReads: Variables.ParentReads?,
 	winners: { [string]: Types.Declaration },
+	physical: { [string]: Types.Declaration }?,
 	rollback: Types.Rollback,
 	remap: Types.RemapCascade,
 	parent: ComputedStyle?,
@@ -282,7 +283,52 @@ local function sameUnresolved(a: { [string]: string }, b: { [string]: string }):
 	return true
 end
 
+-- A percentage longhand is already its computed value. Only reuse after
+-- reselecting the cascade (including logical mapping) and proving that no
+-- other inline input, priority or inherited dependency changed.
+local function projectPercentages(previous: CascadeResult, nextEntry: CascadeResult,
+	winners: { [string]: Types.Declaration }): ComputedStyle?
+	local before, after = previous.inlineCandidates, nextEntry.inlineCandidates
+	local old, physical = previous.computed, previous.physical
+	if not before or not after or #before ~= #after or not old or not physical
+		or next(old.unresolved) or next(old.unresolvedVariables or {}) then return nil end
+	local changed = false
+	for i, candidate in after do
+		local a, b = before[i].declaration, candidate.declaration
+		if a.property ~= b.property or a.important ~= b.important or a.validity ~= b.validity
+			or a.shorthand or b.shorthand then return nil end
+		if not sameTokens(a.tokens, b.tokens) then
+			if #a.tokens ~= 1 or #b.tokens ~= 1 or a.tokens[1].kind ~= "percentage"
+				or b.tokens[1].kind ~= "percentage" or b.property:sub(1, 2) == "--" then return nil end
+			changed = true
+		end
+	end
+	if not changed then return nil end
+	local result: ComputedStyle? = nil
+	for name, declaration in winners do
+		local original = physical[name]
+		if not original then return nil end
+		if declaration == original or sameTokens(declaration.tokens, original.tokens) then continue end
+		if name ~= "width" and name ~= "height" and name ~= "left" and name ~= "right"
+			and name ~= "top" and name ~= "bottom" then return nil end
+		if not declaration.priority or not declaration.priority.inline or not original.priority
+			or not original.priority.inline or declaration.property ~= original.property
+			or not old.properties[name] or not sameTokens(old.properties[name], original.tokens)
+			or #declaration.tokens ~= 1 or declaration.tokens[1].kind ~= "percentage" then return nil end
+		if not result then
+			result = table.clone(old)
+			result.properties = table.clone(old.properties)
+			result.priorities = table.clone(old.priorities)
+		end
+		result.properties[name] = declaration.tokens
+		result.priorities[name] = declaration.priority
+	end
+	for name in physical do if not winners[name] then return nil end end
+	return result
+end
+
 local function sameStyle(a: ComputedStyle?, b: ComputedStyle): boolean
+	if a == b then return true end
 	return a ~= nil
 		and sameMap(a.properties, b.properties)
 		and sameMap(a.variables, b.variables)
@@ -664,10 +710,12 @@ local function observeInputs(self: Root, node: Node, before: { [Node]: number }?
 	end
 end
 
-local function dirtyPath(self: Root, node: Node)
+local function dirtyPath(self: Root, node: Node, localOnly: boolean?)
 	local current: Node? = node
 	while current do
-		self._dirtyNodes[current] = true
+		-- false marks a traversal edge. Inline declarations cannot affect
+		-- ancestor selectors. Never downgrade an existing invalidation.
+		self._dirtyNodes[current] = self._dirtyNodes[current] == true or current == node or not localOnly
 		current = current.parent
 	end
 end
@@ -956,6 +1004,23 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						and self._cascadeResults[node]
 						and self._cascadeResults[node][target]
 					local valueCache = if valueEntry then valueEntry.values or { entries = {} } else nil
+					if valueEntry then
+						valueEntry.physical = if inline then winners else nil
+						if cached and changedInline and cached.parent == parent
+							and cached.rootFontSize == rootFontSize and cached.rootLineHeight == rootLineHeight
+							and sameMetrics(cached.parentMetrics, parentMetrics)
+							and (not fonts or Fonts.hasDefaultMetrics(fonts)) then
+							local projected = projectPercentages(cached, valueEntry, winners)
+							if projected then
+								valueEntry.parentReads = cached.parentReads
+								valueEntry.parent, valueEntry.rootFontSize, valueEntry.rootLineHeight =
+									parent, rootFontSize, rootLineHeight
+								valueEntry.parentMetrics, valueEntry.computed, valueEntry.metrics =
+									parentMetrics, projected, cached.metrics
+								return projected, cached.metrics
+							end
+						end
+					end
 					local computed = computeValues(
 						winners,
 						parent,
@@ -1016,7 +1081,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						-- branch therefore contains no pending styles. If a callback mutated
 						-- the root during this pass, retain the prior traversal semantics;
 						-- those mutations belong to a separately queued revision.
-						if self._revision == revision then
+						if self._revision == revision and dirtyNodes[node] == nil then
 							return
 						end
 						local metrics = self._metrics[node]
@@ -1424,7 +1489,7 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 			-- selector inputs. Inheritance is checked during the tree walk.
 			if not sameAttributes and attributes then node.attributes = table.clone(attributes) end
 			self:_setInlineStyle(node, options.inlineStyle)
-			dirtyPath(self, node)
+			dirtyPath(self, node, true)
 			self:_invalidateInputs()
 			return
 		end
