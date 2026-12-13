@@ -83,6 +83,24 @@ local function step(change)
 	end
 end
 local ok,why=pcall(function()
+	-- Replace the first successful :has witness in the same commit. The
+	-- declarations stay identical, but removing the new witness must flip
+	-- the result even though the earlier match short-circuited before it.
+	local probe = root.createRoot({version=1,nodes={sheet.nodes[1]},properties={}},{})
+	local parent = probe:add({tag="div"})
+	local first = probe:add({tag="div",attributes={live=""}},parent)
+	local second = probe:add({tag="div"},parent)
+	assert(probe:flushSync())
+	local before = probe._cascadeResults[parent][""].winners
+	assert(before["--descendant"])
+	probe:setAttribute(first,"live",nil)
+	probe:setAttribute(second,"live","")
+	assert(probe:flushSync())
+	assert(probe._cascadeResults[parent][""].winners==before,"unchanged cascade was rebuilt")
+	probe:setAttribute(second,"live",nil)
+	assert(probe:flushSync())
+	assert(not probe._cascadeResults[parent][""].winners["--descendant"],"stale :has observation")
+	probe:destroy()
 	step(function() end)
 	local index = require(css.SelectorIndex)
 	local all = index.candidates(fast.r._sheet.selectorIndex,fast.nodes[5],nil)
@@ -96,6 +114,25 @@ local ok,why=pcall(function()
 	step(function(r,n) r:update(n[2],{className="target"}) end)
 	assert(not winners(fast,5)["--grand"])
 	assert(winners(fast,3)["--empty"] and winners(fast,4)["--last"])
+	-- The ancestors observe hover, active, focus and :has predicates on
+	-- node 5, but disabled is local. Keep only its traversal path.
+	step(function(r,n)
+		r:setState(n[5],"disabled",true)
+		if r==fast.r then
+			assert(r._dirtyNodes[n[5]]==true)
+			assert(r._dirtyNodes[n[2]]==false and r._dirtyNodes[n[1]]==false)
+			assert(r._dirtyNodes[n[3]]==nil and r._dirtyNodes[n[4]]==nil)
+		end
+	end)
+	step(function(r,n)
+		r:setState(n[5],"disabled",false)
+		r:setState(n[5],"focus",true)
+		if r==fast.r then
+			assert(r._dirtyNodes[n[2]]==true and r._dirtyNodes[n[1]]==true)
+		end
+	end)
+	assert(winners(fast,1)["--inside"] and winners(fast,2)["--inside"])
+	step(function(r,n) r:setState(n[5],"focus",false) end)
 	-- Sibling-order predicates read sibling tags, not their subtrees.
 	local untouched = winners(fast,3)
 	step(function(r,n) r:setAttribute(n[5],"live","") end)

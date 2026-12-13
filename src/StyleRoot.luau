@@ -97,6 +97,22 @@ local function localValues(node: Node, dependencies: { [string]: boolean }): { [
 	return values
 end
 
+-- Prepared candidates carry specificity and layer/order as well as the
+-- declaration. Compare every candidate, including losers used by revert-layer.
+local function sameMatches(before: Cascade.Matches, after: Cascade.Matches): boolean
+	for property, candidates in after do
+		local prior = before[property]
+		if not prior or #prior ~= #candidates then return false end
+		for i, candidate in candidates do
+			if prior[i] ~= candidate then return false end
+		end
+	end
+	for property in before do
+		if not after[property] then return false end
+	end
+	return true
+end
+
 local function sameLocalInputs(cached: CascadeResult, node: Node): boolean
 	if
 		not cached.localValues
@@ -942,11 +958,24 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							end,
 							true
 						)
+						local old = entries and entries[target]
+						if old and not retained and reuseCascades and self._revision == revision
+							and old.computed and old.matches and old.inlineCandidates == inline
+							and old.tag == node.tag and old.id == node.id and old.className == node.className
+							and old.rootFontSize == rootFontSize and old.rootLineHeight == rootLineHeight
+							and sameMetrics(old.parentMetrics, parentMetrics) and sameMatches(old.matches, matches)
+							and sameParentInputs(old, parent, self._sheet.registrations) then
+							-- The output stayed constant, but short-circuiting may now
+							-- observe different branches. Publish the new dependencies.
+							observeInputs(self, node, old.inputs, inputs)
+							old.inputs, old.reads, old.scope, old.parent = inputs, reads, scope, parent
+							if old.localInputs then old.localValues = localValues(node, old.states) end
+							return old.computed, old.metrics
+						end
 						winners, rollback, remap = Cascade.resolve(matches, inline, self._selections)
 						if trackCascades and self._revision == revision then
 							entries = entries or {}
 							self._cascadeResults[node] = entries
-							local old = entries[target]
 							observeInputs(self, node, old and old.inputs, inputs)
 							local states, localInputs
 							if
@@ -964,7 +993,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 								reads = reads,
 								localInputs = localInputs,
 								localValues = if localInputs then localValues(node, states) else nil,
-								matches = if inline then matches else nil,
+								matches = matches,
 								inlineCandidates = inline,
 								scope = scope,
 								tag = node.tag,
@@ -1257,7 +1286,25 @@ function StyleRoot.invalidate(self: Root, full: boolean?)
 end
 
 local childListChange = { ["#children"] = true }
-local function touch(self: Root, node: Node?, localChange: boolean?, fields: { [string]: boolean }?)
+-- A subject can observe an ancestor's class without reading its children,
+-- or a sibling's state without reading its attributes. Check every target
+-- (including pseudos) before scheduling a dependent branch for resolution.
+local function readsChange(self: Root, subject: Node, node: Node, fields: { [string]: boolean }?): boolean
+	if not fields or fields["@dir"] then return true end
+	local entries = self._cascadeResults[subject]
+	if not entries then return true end
+	for _, entry in entries do
+		local reads = entry.reads[node]
+		if reads then
+			for field in fields do
+				if reads[field] then return true end
+			end
+		end
+	end
+	return false
+end
+
+local function touch(self: Root, node: Node?, fields: { [string]: boolean }?)
 	if node then
 		local previous = self._selectorVersions[node] or 0
 		self._selectorVersions[node] = previous + 1
@@ -1272,11 +1319,16 @@ local function touch(self: Root, node: Node?, localChange: boolean?, fields: { [
 		else
 			self._selectorChanges[node] = nil
 		end
-		dirtyPath(self, node)
-		local observers = if not localChange then self._selectorObservers[node] else nil
+		-- Ancestors are traversal edges unless they actually observed this
+		-- mutation, e.g. via :has() or :focus-within. Untracked roots still
+		-- invalidate in full through _invalidateInputs.
+		dirtyPath(self, node, true)
+		local observers = self._selectorObservers[node]
 		if observers then
 			for subject in observers do
-				dirtyPath(self, subject)
+				if subject ~= node and self._dirtyNodes[subject] ~= true and readsChange(self, subject, node, fields) then
+					dirtyPath(self, subject, true)
+				end
 			end
 		end
 	end
@@ -1300,11 +1352,6 @@ function StyleRoot.setEnvironment(self: Root, environment: Conditions.Environmen
 	assert(not self._destroyed, "CSS root has been destroyed")
 	self._environment = copyEnvironment(environment)
 	self:invalidate()
-end
-
-local function invalidateState(self: Root, node: Node)
-	dirtyPath(self, node)
-	self:invalidate(false)
 end
 
 local function onlyScopedStatesChanged(
@@ -1381,10 +1428,10 @@ function StyleRoot.setState(self: Root, node: Node, name: string, active: boolea
 	end
 	node.states[name] = if active then true else nil
 	local scoped = canScopeInputs(self._options) and self._scopedStates[name] == true
-	touch(self, node, scoped, { [name] = true })
+	touch(self, node, { [name] = true })
 	if scoped then
 		self._changedStates[name] = true
-		invalidateState(self, node)
+		self:invalidate(false)
 	else
 		self:_invalidateInputs()
 	end
@@ -1398,10 +1445,10 @@ function StyleRoot.setAttribute(self: Root, node: Node, name: string, value: str
 	node.attributes[name] = value
 	local key = StateInvalidation.attributeKey(name)
 	local scoped = name ~= "dir" and canScopeInputs(self._options) and self._scopedStates[key] ~= false
-	touch(self, node, scoped, { [key] = true })
+	touch(self, node, { [key] = true })
 	if scoped then
 		self._changedStates[key] = true
-		invalidateState(self, node)
+		self:invalidate(false)
 	else
 		self:_invalidateInputs()
 	end
@@ -1481,7 +1528,7 @@ function StyleRoot.add(self: Root, options: NodeOptions?, parent: Node?): Node
 	self._selectorVersions[node] = 0
 	table.insert(if parent then parent.children else self._roots, node)
 	touch(self, node)
-	touch(self, parent, false, childListChange)
+	touch(self, parent, childListChange)
 	self:_invalidateInputs()
 	return node
 end
@@ -1585,7 +1632,7 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 			end
 		end
 		if fields["@dir"] then scoped = false end
-		touch(self, node, scoped, fields)
+		touch(self, node, fields)
 		if scoped then
 			for name in fields do self._changedStates[name] = true end
 		end
@@ -1593,7 +1640,7 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 		touch(self, node)
 	end
 	if scoped then
-		invalidateState(self, node)
+		self:invalidate(false)
 	else
 		self:_invalidateInputs()
 	end
@@ -1610,8 +1657,8 @@ function StyleRoot.reparent(self: Root, node: Node, parent: Node?)
 		ancestor = ancestor.parent
 	end
 	local previous = if node.parent then node.parent.children else self._roots
-	touch(self, node.parent, false, childListChange)
-	touch(self, parent, false, childListChange)
+	touch(self, node.parent, childListChange)
+	touch(self, parent, childListChange)
 	touch(self, node)
 	local index = table.find(previous, node)
 	if index then
@@ -1635,7 +1682,7 @@ function StyleRoot.remove(self: Root, node: Node)
 		return
 	end
 	local siblings = if node.parent then node.parent.children else self._roots
-	touch(self, node.parent, false, childListChange)
+	touch(self, node.parent, childListChange)
 	local index = table.find(siblings, node)
 	if index then
 		table.remove(siblings, index)
@@ -1684,7 +1731,7 @@ function StyleRoot.reorder(self: Root, parent: Node?, children: { Node })
 	for _, child in ordered do
 		table.insert(siblings, child)
 	end
-	touch(self, parent, false, childListChange)
+	touch(self, parent, childListChange)
 	self:_invalidateInputs()
 end
 
