@@ -65,6 +65,7 @@ type CascadeResult = {
 	parentReads: Variables.ParentReads?,
 	winners: { [string]: Types.Declaration },
 	physical: { [string]: Types.Declaration }?,
+	percentageTargets: { [number]: string }?,
 	rollback: Types.Rollback,
 	remap: Types.RemapCascade,
 	parent: ComputedStyle?,
@@ -185,6 +186,8 @@ local function sameTokens(a: { Types.ValueToken }, b: { Types.ValueToken }): boo
 		if
 			token.kind ~= other.kind
 			or token.value ~= other.value
+			or token.identifier ~= other.identifier
+			or token.syntaxType ~= other.syntaxType
 			or token.quote ~= other.quote
 			or token.unit ~= other.unit
 		then
@@ -285,48 +288,55 @@ local function sameUnresolved(a: { [string]: string }, b: { [string]: string }):
 	return true
 end
 
--- A percentage longhand is already its computed value. Only reuse after
--- reselecting the cascade (including logical mapping) and proving that no
--- other inline input, priority or inherited dependency changed.
-local function projectPercentages(previous: CascadeResult, nextEntry: CascadeResult,
-	winners: { [string]: Types.Declaration }): ComputedStyle?
-	local before, after = previous.inlineCandidates, nextEntry.inlineCandidates
-	local old, physical = previous.computed, previous.physical
-	if not before or not after or #before ~= #after or not old or not physical
-		or next(old.unresolved) or next(old.unresolvedVariables or {}) then return nil end
-	local changed = false
-	for i, candidate in after do
-		local a, b = before[i].declaration, candidate.declaration
-		if a.property ~= b.property or a.important ~= b.important or a.validity ~= b.validity
-			or a.shorthand or b.shorthand then return nil end
-		if not sameTokens(a.tokens, b.tokens) then
-			if #a.tokens ~= 1 or #b.tokens ~= 1 or a.tokens[1].kind ~= "percentage"
-				or b.tokens[1].kind ~= "percentage" or b.property:sub(1, 2) == "--" then return nil end
-			changed = true
+-- Bind each winning percentage to its original inline declaration slot.
+-- The physical destination comes from the resolved cascade, including
+-- writing-mode remapping. Only six longhands preserve percentages verbatim.
+local function percentageTargets(entry: CascadeResult): { [number]: string }
+	local targets: { [number]: string } = {}
+	local physical, computed, inline = entry.physical, entry.computed, entry.inlineCandidates
+	if not physical or not computed or not inline then return targets end
+	for _, name in { "width", "height", "left", "right", "top", "bottom" } do
+		local winner = physical[name]
+		local priority = winner and winner.priority
+		if not priority or not priority.inline then continue end
+		local slot = priority.order
+		local source = inline[slot]
+		if source and source.declaration.tokens == winner.tokens
+			and winner.property == source.declaration.property
+			and #winner.tokens == 1 and winner.tokens[1].kind == "percentage"
+			and computed.properties[name] and sameTokens(computed.properties[name], winner.tokens) then
+			targets[slot] = name
 		end
 	end
-	if not changed then return nil end
+	return targets
+end
+
+-- Keep the original cascade and computed snapshot paired. Returning to a
+-- previous value, changing axes or invalidating a selector can always start
+-- from that same snapshot without replaying a stale remap or rollback.
+local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCandidate }): ComputedStyle?
+	local before, old = entry.inlineCandidates, entry.computed
+	if not before or #before ~= #after or not old or not entry.physical
+		or next(old.unresolved) or next(old.unresolvedVariables or {}) then return nil end
 	local result: ComputedStyle? = nil
-	for name, declaration in winners do
-		local original = physical[name]
-		if not original then return nil end
-		if declaration == original or sameTokens(declaration.tokens, original.tokens) then continue end
-		if name ~= "width" and name ~= "height" and name ~= "left" and name ~= "right"
-			and name ~= "top" and name ~= "bottom" then return nil end
-		if not declaration.priority or not declaration.priority.inline or not original.priority
-			or not original.priority.inline or declaration.property ~= original.property
-			or not old.properties[name] or not sameTokens(old.properties[name], original.tokens)
-			or #declaration.tokens ~= 1 or declaration.tokens[1].kind ~= "percentage" then return nil end
+	for i, candidate in after do
+		local prior = before[i]
+		local a, b = prior.declaration, candidate.declaration
+		if a.property ~= b.property or a.important ~= b.important or a.validity ~= b.validity
+			or prior.priority.order ~= candidate.priority.order or a.shorthand or b.shorthand then return nil end
+		if sameTokens(a.tokens, b.tokens) then continue end
+		if #b.tokens ~= 1 or b.tokens[1].kind ~= "percentage" then return nil end
+		local targets = entry.percentageTargets or percentageTargets(entry)
+		entry.percentageTargets = targets
+		local name = targets[i]
+		if not name then return nil end
 		if not result then
 			result = table.clone(old)
 			result.properties = table.clone(old.properties)
-			result.priorities = table.clone(old.priorities)
 		end
-		result.properties[name] = declaration.tokens
-		result.priorities[name] = declaration.priority
+		result.properties[name] = b.tokens
 	end
-	for name in physical do if not winners[name] then return nil end end
-	return result
+	return result or old
 end
 
 local function sameStyle(a: ComputedStyle?, b: ComputedStyle): boolean
@@ -868,6 +878,13 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					end
 					local inline = if pseudoElement == nil then node.inlineCandidates else nil
 					local changedInline = cached and cached.inlineCandidates ~= inline
+					if cached and changedInline and inline and cached.parent == parent
+						and cached.rootFontSize == rootFontSize and cached.rootLineHeight == rootLineHeight
+						and sameMetrics(cached.parentMetrics, parentMetrics)
+						and (not fonts or Fonts.hasDefaultMetrics(fonts)) then
+						local projected = projectPercentages(cached, inline)
+						if projected then return projected, cached.metrics end
+					end
 					if
 						cached and not changedInline
 						and cached.computed
@@ -1023,20 +1040,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					local valueCache = if valueEntry then valueEntry.values or { entries = {} } else nil
 					if valueEntry then
 						valueEntry.physical = if inline then winners else nil
-						if cached and changedInline and cached.parent == parent
-							and cached.rootFontSize == rootFontSize and cached.rootLineHeight == rootLineHeight
-							and sameMetrics(cached.parentMetrics, parentMetrics)
-							and (not fonts or Fonts.hasDefaultMetrics(fonts)) then
-							local projected = projectPercentages(cached, valueEntry, winners)
-							if projected then
-								valueEntry.parentReads = cached.parentReads
-								valueEntry.parent, valueEntry.rootFontSize, valueEntry.rootLineHeight =
-									parent, rootFontSize, rootLineHeight
-								valueEntry.parentMetrics, valueEntry.computed, valueEntry.metrics =
-									parentMetrics, projected, cached.metrics
-								return projected, cached.metrics
-							end
-						end
+						valueEntry.percentageTargets = nil
 					end
 					local computed = computeValues(
 						winners,
