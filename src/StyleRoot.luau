@@ -1367,10 +1367,12 @@ local function touch(self: Root, node: Node?, fields: { [string]: boolean }?)
 		else
 			self._selectorChanges[node] = nil
 		end
-		-- Ancestors are traversal edges unless they actually observed this
-		-- mutation, e.g. via :has() or :focus-within. Untracked roots still
-		-- invalidate in full through _invalidateInputs.
-		dirtyPath(self, node, true)
+		-- A selector may read this field only on behalf of another subject
+		-- (e.g. an ancestor's :has). Keep the reverse edges live even when
+		-- none of the node's own element or pseudo selectors depend on it.
+		if self._dirtyNodes[node] ~= true and readsChange(self, node, node, fields) then
+			dirtyPath(self, node, true)
+		end
 		local observers = self._selectorObservers[node]
 		if observers then
 			for subject in observers do
@@ -1535,6 +1537,9 @@ function StyleRoot._setInlineStyle(self: Root, node: Node, style: Types.InlineSt
 	self._sheet.properties = properties
 	node.inlineStyle = copied
 	node.inlineCandidates = if #candidates > 0 then candidates else nil
+	-- Inline writes bypass selector reads, including in a combined state
+	-- and style update. New nodes get their first visit when attached.
+	if self._nodes[node] then dirtyPath(self, node, true) end
 	if not self._hasLogical then
 		for _, candidate in candidates do
 			if self._logicalNames[candidate.declaration.property] then
@@ -1621,7 +1626,6 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 			-- selector inputs. Inheritance is checked during the tree walk.
 			if not sameAttributes and attributes then node.attributes = table.clone(attributes) end
 			self:_setInlineStyle(node, options.inlineStyle)
-			dirtyPath(self, node, true)
 			self:_invalidateInputs()
 			return
 		end

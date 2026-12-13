@@ -86,21 +86,51 @@ local ok,why=pcall(function()
 	-- Replace the first successful :has witness in the same commit. The
 	-- declarations stay identical, but removing the new witness must flip
 	-- the result even though the earlier match short-circuited before it.
-	local probe = root.createRoot({version=1,nodes={sheet.nodes[1]},properties={}},{})
+	local resolutions = 0
+	local probe = root.createRoot({version=1,nodes={sheet.nodes[1]},properties={}}, {
+		onProfile=function(sample)
+			if sample.phase=="style.resolve" then resolutions+=1 end
+		end,
+	})
 	local parent = probe:add({tag="div"})
 	local first = probe:add({tag="div",attributes={live=""}},parent)
 	local second = probe:add({tag="div"},parent)
 	assert(probe:flushSync())
 	local before = probe._cascadeResults[parent][""].winners
 	assert(before["--descendant"])
+	resolutions=0
+	probe:setState(first,"active",true)
+	probe:setAttribute(second,"unread","1")
+	probe:update(first,{attributes={live="",unread="2"}})
+	assert(probe:flushSync())
+	assert(resolutions==0,"unread fields scheduled style resolution")
 	probe:setAttribute(first,"live",nil)
 	probe:setAttribute(second,"live","")
 	assert(probe:flushSync())
+	assert(resolutions==1,"only the observing parent needs resolution")
 	assert(probe._cascadeResults[parent][""].winners==before,"unchanged cascade was rebuilt")
 	probe:setAttribute(second,"live",nil)
 	assert(probe:flushSync())
 	assert(not probe._cascadeResults[parent][""].winners["--descendant"],"stale :has observation")
+	local inline = {declarations={sheet.nodes[2].children[1]}}
+	probe:update(second,{states={hover=true},inlineStyle=inline})
+	assert(probe:flushSync())
+	assert(probe:getComputedStyle(second).variables["--direct"],"unread state hid inline write")
+	probe:update(second,{attributes={unread="3"},inlineStyle={declarations={}}})
+	assert(probe:flushSync())
+	assert(not probe:getComputedStyle(second).variables["--direct"],"unread attribute hid inline removal")
 	probe:destroy()
+	local generated=table.clone(sheet.nodes[1])
+	generated.selectors={{text="[live]::before",tokens={attr("live"),pseudo(":before")},specificity={0,1,1}}}
+	local pseudoRoot=root.createRoot({version=1,nodes={generated},properties={}}, {})
+	local owner=pseudoRoot:add({tag="div"})
+	for _,enabled in {false,true,false} do
+		pseudoRoot:setAttribute(owner,"live",if enabled then "" else nil)
+		assert(pseudoRoot:flushSync())
+		local style=assert(pseudoRoot:getComputedPseudoStyle(owner,"before"))
+		assert((style.variables["--descendant"]~=nil)==enabled,"pseudo-only read missed a mutation")
+	end
+	pseudoRoot:destroy()
 	step(function() end)
 	local index = require(css.SelectorIndex)
 	local all = index.candidates(fast.r._sheet.selectorIndex,fast.nodes[5],nil)
