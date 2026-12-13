@@ -64,6 +64,7 @@ export type Cache = {
 	rootStyle: Types.ComputedStyle?,
 	version: number,
 	inputs: NodeInputs?,
+	scopeFragments: boolean?,
 	measureText: TextMeasurement.Reader?,
 	anonymousStyle: ((Types.Node) -> (Types.ComputedStyle?, string?))?,
 }
@@ -128,23 +129,14 @@ local function sameInputs(a: NodeInputs?, b: NodeInputs?): boolean
 		and sameMap(a.attributes, b.attributes) and sameMap(a.states, b.states)
 end
 
-local function sameAttributes(a: { [string]: string }, node: Types.Node, inputs: NodeInputs?, scoped: boolean): boolean
-	local names = if scoped and inputs then inputs.attributes else nil
+local function sameAttributes(a: { [string]: string }, node: Types.Node, inputs: NodeInputs?): boolean
+	local names = if inputs then inputs.attributes else nil
 	if not inputs or not inputs.ignoreRangeValue or node.tag ~= "input"
 		or string.lower(node.attributes.type or "") ~= "range" then
 		return sameMap(a, node.attributes, names)
 	end
-	if names then
-		for name in names do
-			if name ~= "value" and a[name] ~= node.attributes[name] then return false end
-		end
-	else
-		for name, value in a do
-			if name ~= "value" and node.attributes[name] ~= value then return false end
-		end
-		for name in node.attributes do
-			if name ~= "value" and a[name] == nil then return false end
-		end
+	for name in inputs.attributes do
+		if name ~= "value" and a[name] ~= node.attributes[name] then return false end
 	end
 	return true
 end
@@ -201,7 +193,8 @@ end
 function BlockMeasurements.prepare(
 	cache: Cache,
 	snapshot: SceneTypes.Snapshot,
-	inputs: NodeInputs?
+	inputs: NodeInputs?,
+	scopeFragments: boolean?
 ): ({ [Types.Node]: { Entry } }, { [Types.Node]: { Intrinsic } }, {
 	[Types.Node]: { FormattingFragments.Entry },
 })
@@ -215,6 +208,7 @@ function BlockMeasurements.prepare(
 		or cache.root ~= root
 		or (if inputs then not LayoutStyles.sameIntrinsic(cache.rootStyle, rootStyle) else cache.rootStyle ~= rootStyle)
 		or not sameInputs(cache.inputs, inputs)
+		or cache.scopeFragments ~= scopeFragments
 		or cache.measureText ~= snapshot.measureText
 		or cache.anonymousStyle ~= snapshot.anonymousStyle
 	then
@@ -226,6 +220,8 @@ function BlockMeasurements.prepare(
 			else nil
 	end
 	cache.epoch, cache.viewport = snapshot.layoutRevision, snapshot.viewport
+	cache.scopeFragments = scopeFragments
+	local fragmentInputs = if scopeFragments then inputs else nil
 	cache.initialFontSize, cache.root, cache.rootStyle = snapshot.initialFontSize, root, rootStyle
 	cache.measureText, cache.anonymousStyle = snapshot.measureText, snapshot.anonymousStyle
 	local nextNodes: { [Types.Node]: Inputs } = {}
@@ -259,8 +255,11 @@ function BlockMeasurements.prepare(
 			and old.before == before
 			and old.after == after
 			and #old.children == #node.children
-			and sameAttributes(old.attributes, node, inputs, false)
-			and sameMap(old.states, node.states)
+			-- Style identity above covers selector effects. Only the declared
+			-- formatting inputs can also affect geometry directly. Disabled
+			-- and native control eligibility are read live by scene preparation.
+			and sameAttributes(old.attributes, node, fragmentInputs)
+			and sameMap(old.states, node.states, if fragmentInputs then fragmentInputs.states else nil)
 		if same then
 			for i, child in node.children do
 				if old.children[i] ~= child or old.versions[i] ~= versions[i] then
@@ -297,7 +296,7 @@ function BlockMeasurements.prepare(
 			and LayoutStyles.sameIntrinsic(old.style, style)
 			and sameFlowPseudo(old.before, before)
 			and sameFlowPseudo(old.after, after)
-			and sameAttributes(old.attributes, node, inputs, true)
+			and sameAttributes(old.attributes, node, inputs)
 			and sameMap(old.states, node.states, inputs.states)
 			and oldFlowChildren ~= nil
 			and oldFlowVersions ~= nil

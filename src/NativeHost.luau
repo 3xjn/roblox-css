@@ -129,6 +129,7 @@ function NativeHost.new(parent: GuiObject, stylesheet: Types.Stylesheet, options
 			imageSource = options.imageSource,
 			imageContentSource = options.imageContentSource,
 			intrinsicInputs = if fixedMetrics then inputs else nil,
+			scopeFragments = fixedMetrics,
 			immutableFragments = fixedMetrics,
 		})
 		if fixedMetrics then

@@ -62,6 +62,9 @@ export type Options = {
 	-- Exact node inputs for the built-in intrinsic backend. Custom font/geometry
 	-- providers omit this contract and retain full subtree invalidation.
 	intrinsicInputs: BlockMeasurements.NodeInputs?,
+	-- Only opt in when the same contract also covers presentation inputs
+	-- such as text editor values, placeholders and image resources.
+	scopeFragments: boolean?,
 	-- Native consumers only read nested geometry. Ordinary formatter callers
 	-- retain fresh mutable records unless they explicitly accept this contract.
 	immutableFragments: boolean?,
@@ -242,7 +245,7 @@ function BlockScene.resolve(
 			then settings.intrinsicInputs
 			else nil
 		blockMeasurements, intrinsicMeasurements, formattingFragments =
-			BlockMeasurements.prepare(generatedCache.measurements, snapshot, inputs)
+			BlockMeasurements.prepare(generatedCache.measurements, snapshot, inputs, settings.scopeFragments)
 	end
 	local function rememberIntrinsic(request: FlexScene.Request, kind: "text" | "block", result: FlexScene.Intrinsic)
 		local entries = intrinsicMeasurements[request.node]

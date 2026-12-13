@@ -133,6 +133,15 @@ local function freezeBox(box: SceneTypes.Box)
 	table.freeze(box)
 end
 
+-- A parent captures the same child boxes again after placing them. Share
+-- only geometry we already froze, keeping each placement shell independent.
+local function frozenGeometry(box: SceneTypes.Box): boolean
+	return origins[box] ~= nil and table.isfrozen(box.metrics) and table.isfrozen(box.lengths)
+		and (not box.baselines or table.isfrozen(box.baselines))
+		and (not box.editor or table.isfrozen(box.editor))
+		and (not box.runs or table.isfrozen(box.runs))
+end
+
 local function freezeList(list: SceneTypes.List)
 	for _, item in list.plan.items do
 		if item.margins then
@@ -206,15 +215,22 @@ function FormattingFragments.capture(
 	for _, key in keys do
 		local box = plan.boxes[key]
 		if box then
-			local copy = copyBox(box)
+			local share = immutable == true and frozenGeometry(box)
+			local copy = copyBox(box, share)
 			local origin = origins[box] or {}
 			origins[box], origins[copy] = origin, origin
 			copy.image = nil -- Resource data is resolved live, never owned by geometry.
 			if copy.zIndex then
 				copy.zIndex -= firstRank
 			end
-			if immutable then
+			if share then
+				table.freeze(copy)
+			elseif immutable then
 				freezeBox(copy)
+				-- Give the live shell the same read-only geometry as restore().
+				-- Do not freeze any of the caller's original nested tables.
+				box.metrics, box.lengths = copy.metrics, copy.lengths
+				box.baselines, box.editor, box.runs = copy.baselines, copy.editor, copy.runs
 			end
 			boxes[key] = copy
 		end
