@@ -148,6 +148,14 @@ function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorInde
 	return result
 end
 
+function SelectorIndex.visitAnchors(buckets: Types.SelectorBuckets, node: Types.Node, visit: ({ number }?) -> ())
+	visit(buckets.tags[string.lower(node.tag)])
+	if node.id then visit(buckets.ids[node.id]) end
+	for name, present in node.classes do
+		if present then visit(buckets.classes[name]) end
+	end
+end
+
 function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, target: string?,
 	observe: ((Types.Node, string?, string?) -> ())?): { number }
 	local buckets = index.targets[target or ""]
@@ -195,15 +203,7 @@ function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, 
 			table.insert(result, guard.index)
 		end
 	end
-	add(buckets.tags[string.lower(node.tag)])
-	if node.id then
-		add(buckets.ids[node.id])
-	end
-	for name, present in node.classes do
-		if present then
-			add(buckets.classes[name])
-		end
-	end
+	SelectorIndex.visitAnchors(buckets, node, add)
 	table.sort(result)
 	return result
 end

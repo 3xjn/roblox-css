@@ -144,32 +144,56 @@ function StateInvalidation.prepare(sheet: Types.PreparedSheet): ({ [string]: boo
 	return scoped, targets
 end
 
+type Summary = { states: { [string]: boolean }, localInputs: boolean }
+export type Cache = { [{ number }]: Summary }
+
 -- An indexed candidate can still fail matching, so include every input read by
 -- every selector for this target in those rules. Classes, IDs and tags cannot
 -- change during a scoped state update; changes to them require a full pass.
 function StateInvalidation.dependencies(
 	sheet: Types.PreparedSheet,
 	node: Types.Node,
-	target: string?
+	target: string?,
+	cache: Cache?
 ): ({ [string]: boolean }, boolean)
-	local indices: { number } = {}
-	if sheet.selectorIndex then
-		indices = SelectorIndex.candidates(sheet.selectorIndex, node, target)
-	else
-		for index in sheet.rules do
-			table.insert(indices, index)
-		end
-	end
 	local states: { [string]: boolean } = {}
 	local localInputs = true
-	for _, index in indices do
+	local function include(index: number, fields: { [string]: boolean }, isLocal: boolean): boolean
 		for _, selector in sheet.rules[index].selectors do
 			if selector.pseudoElement == target then
-				collectStates(selector.tokens, states)
-				localInputs = localInputs and Selectors.localInputs(selector.tokens)
+				collectStates(selector.tokens, fields)
+				isLocal = isLocal and Selectors.localInputs(selector.tokens)
 			end
 		end
+		return isLocal
 	end
+	local index = sheet.selectorIndex
+	if not index then
+		for i in sheet.rules do localInputs = include(i, states, localInputs) end
+		return states, localInputs
+	end
+	local buckets = index.targets[target or ""]
+	if not buckets then return states, localInputs end
+	-- Unlike cascade order, dependency union is idempotent and unordered.
+	-- Each prepared bucket belongs to one target. Structural candidates
+	-- always contribute, even when today's ancestor checks reject them.
+	local function merge(bucket: { number }?)
+		if not bucket then return end
+		local summary = cache and cache[bucket]
+		if not summary then
+			local fields, isLocal = {}, true
+			for _, i in bucket do isLocal = include(i, fields, isLocal) end
+			if bucket == buckets.universal then
+				for _, guard in buckets.structural do isLocal = include(guard.index, fields, isLocal) end
+			end
+			summary = { states = fields, localInputs = isLocal }
+			if cache then cache[bucket] = summary end
+		end
+		for field in summary.states do states[field] = true end
+		localInputs = localInputs and summary.localInputs
+	end
+	merge(buckets.universal)
+	SelectorIndex.visitAnchors(buckets, node, merge)
 	return states, localInputs
 end
 

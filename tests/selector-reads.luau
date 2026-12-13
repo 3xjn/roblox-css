@@ -168,4 +168,44 @@ end)
 fast.r:destroy()
 reference.r:destroy()
 assert(ok,why)
-return {steps=steps,comparisons=comparisons}
+-- Compare the cached union with an independent scan of the same candidate
+-- rules. Include grouped selectors whose other branches read extra fields.
+local Index = require(css.SelectorIndex)
+local State = require(css.StateInvalidation)
+local function selector(target,...)
+	return {pseudoElement=target,tokens={...}}
+end
+local rules = {
+	{conditions={},selectors={selector(nil,group,comb(">"),attr("child"))}},
+	{conditions={},selectors={selector(nil,token("class","a"),attr("one")),
+		selector(nil,token("id","other"),attr("two")),selector("before",group,attr("pseudo"))}},
+	{conditions={},selectors={selector(nil,token("tag","span"),nth)}},
+	{conditions={},selectors={selector(nil,pseudo("is",branch(group),branch(token("id","other"))),attr("alt"))}},
+	{conditions={},selectors={selector("before",token("tag","div"),pseudo("hover"))}},
+}
+for _,entry in rules do entry.declarations={} end
+local indexed = {rules=rules,selectorIndex=Index.create(rules)}
+local cache = {}
+local checks=0
+for pass=1,2 do
+	for _,tag in {"DIV","span"} do
+		for _,id in {"other","unrelated"} do
+			for _,classes in {{},{group=true},{a=true},{a=true,group=true},{group=false}} do
+				local node={tag=tag,id=id,classes=classes}
+				for _,name in {"","before","after"} do
+					local target=if name=="" then nil else name
+					local selected={}
+					for _,i in Index.candidates(indexed.selectorIndex,node,target) do table.insert(selected,rules[i]) end
+					local expected,a=State.dependencies({rules=selected},node,target)
+					local actual,b=State.dependencies(indexed,node,target,cache)
+					assert(a==b)
+					for k in expected do assert(actual[k],k) end
+					for k in actual do assert(expected[k],k) end
+					actual.unrelated=true
+					checks+=1
+				end
+			end
+		end
+	end
+end
+return {steps=steps,comparisons=comparisons,dependencies=checks}

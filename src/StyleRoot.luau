@@ -711,6 +711,7 @@ function StyleRoot.new(sheet: Stylesheet, options: RootOptions?, workQueue: Work
 		_cascadeResults = {} :: { [Node]: { [string]: CascadeResult } },
 		_selections = setmetatable({}, { __mode = "k" }) :: Cascade.SelectionCache,
 		_selectorVersions = {} :: { [Node]: number },
+		_selectorDependencies = {} :: StateInvalidation.Cache,
 		_selectorChanges = {} :: { [Node]: SelectorChanges },
 		_selectorObservers = {} :: { [Node]: { [Node]: number } },
 		_metrics = {} :: { [Node]: Typography.Metrics },
@@ -1004,7 +1005,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							then
 								states, localInputs = old.states, old.localInputs
 							else
-								states, localInputs = StateInvalidation.dependencies(self._sheet, node, pseudoElement)
+								states, localInputs = StateInvalidation.dependencies(
+									self._sheet, node, pseudoElement, self._selectorDependencies
+								)
 							end
 							entries[target] = {
 								inputs = inputs,
@@ -1911,6 +1914,7 @@ function StyleRoot.destroy(self: Root)
 	table.clear(self._selectorChanges)
 	table.clear(self._selectorObservers)
 	table.clear(self._scopedStates)
+	table.clear(self._selectorDependencies)
 	table.clear(self._displayDefaults)
 	table.clear(self._variableDefaults.values)
 	table.clear(self._variableDefaults.pending)
@@ -1957,6 +1961,7 @@ export type Root = typeof(setmetatable(
 		_dirtyNodes: { [Node]: boolean },
 		_changedStates: { [string]: boolean },
 		_stateTargets: StateInvalidation.Targets,
+		_selectorDependencies: StateInvalidation.Cache,
 		_cascadeResults: { [Node]: { [string]: CascadeResult } },
 		_selections: Cascade.SelectionCache,
 		_selectorVersions: { [Node]: number },
