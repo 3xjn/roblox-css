@@ -84,9 +84,14 @@ end
 -- A single kernel-height crop cannot reuse any vertical sums. Compare
 -- each center row against the full raster across corners and clip changes.
 local rows = 0
-for _, inset in {false, true} do
+for _, inset in {false, true, "mixed"} do
 	local spec = {border=1.25, corners={topLeft=5,topRight=3,bottomLeft=7,bottomRight=4},
-		layers={layer(0.5,5,2,-0.25,inset)}}
+		layers={layer(0.5,5,2,-0.25,inset == true)}}
+	if inset == "mixed" then
+		-- Unequal support on opposite sides of the shared straight band.
+		table.insert(spec.layers, layer(-0.25,-4.75,1.75,2.125,true))
+		table.insert(spec.layers, layer(1.5,0,0,-2,false))
+	end
 	local width, height = 41.25, 65.5
 	local plan = assert(shadows.prepare(spec,width,height))
 	local view = shadows.create(parent)

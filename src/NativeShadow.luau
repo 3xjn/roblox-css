@@ -23,6 +23,8 @@ export type Prepared = {
 	widthIndependentKey: string?,
 	columnOffset: number?,
 	discardLeft: number?,
+	skipAfter: number?,
+	skippedRows: number?,
 }
 type Workspace = {
 	count: number,
@@ -313,10 +315,13 @@ local function coverage(
 	local firstX = math.max(offset, math.ceil((left - edge - p.x) * scale - 0.5))
 	local lastX = math.min(offset + p.pw - 1, math.floor((right + edge - p.x) * scale - 0.5))
 	local firstY = math.max(0, math.ceil((top - edge - p.y) * scale - 0.5))
-	local lastY = math.min(p.ph - 1, math.floor((bottom + edge - p.y) * scale - 0.5))
+	local skipped = p.skippedRows or 0
+	local split = p.skipAfter or p.ph
+	local lastY = math.min(p.ph - 1, math.floor((bottom + edge - p.y) * scale - 0.5) - skipped)
 	local straight = false
 	for y = firstY, lastY do
-		local py = p.y + (y + 0.5) / scale
+		local sourceY = if y > split then y + skipped else y
+		local py = p.y + (sourceY + 0.5) / scale
 		local leftRadius = if py < top + r[1] then r[1] elseif py > bottom - r[4] then r[4] else 0
 		local rightRadius = if py < top + r[2] then r[2] elseif py > bottom - r[3] then r[3] else 0
 		-- Between the corners a fully covered row depends on x alone.
@@ -415,16 +420,16 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			table.move(horizontal, (y-1)*width+1, y*width, y*width+1)
 			continue
 		end
-		for x = math.max(firstColumn, spanStarts[1] - radius), math.min(width - 1, spanEnds[spanCount] + radius) do
-			local sum = 0
-			for index = 1, spanCount do
-				local lo = math.max(-radius, spanStarts[index] - x)
-				local hi = math.min(radius, spanEnds[index] - x)
-				if lo <= hi then
-					sum += (prefix[hi + radius + 1] - prefix[lo + radius]) * spanValues[index]
-				end
+		-- Scatter each span only into columns its kernel can reach. Traversing
+		-- spans in source order preserves the exact per-pixel accumulation.
+		local row = y * width + 1
+		for index = 1, spanCount do
+			local firstX, lastX, value = spanStarts[index], spanEnds[index], spanValues[index]
+			local left, right = firstX + radius, lastX + radius + 1
+			for x = math.max(firstColumn, firstX - radius), math.min(width - 1, lastX + radius) do
+				horizontal[row + x] += (prefix[math.min(2 * radius + 1, right - x)]
+					- prefix[math.max(0, left - x)]) * value
 			end
-			horizontal[y * width + x + 1] = sum
 		end
 	end
 	local repeated: {number}? = nil
@@ -463,9 +468,54 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 	return indices, weights
 end
 
+-- Keep one central row whose complete vertical kernels lie in straight
+-- spans of every layer and both clips. Removing adjacent identical rows
+-- cannot change a retained convolution. Keep the original y coordinates
+-- for corner distances, fractional offsets and radius normalization.
+local function compactRows(spec: Spec, p: Prepared, height: number): Prepared
+	local corner = 0
+	for _, radius in spec.corners or {} do corner = math.max(corner, radius) end
+	local top = math.max(corner, spec.border)
+	local bottom = top
+	for _, layer in spec.layers do
+		local inset = if layer.inset then spec.border else 0
+		local spread = if layer.inset then -layer.spread else layer.spread
+		-- The normalized radius is bounded by the unscaled corner plus
+		-- positive spread. Negative spread moves the straight edge inward.
+		local edge = math.max(inset, corner) + math.max(0, -spread)
+			+ math.ceil(layer.blur * scale * 1.5) / scale
+		top = math.max(top, edge + layer.y)
+		bottom = math.max(bottom, edge - layer.y)
+	end
+	local first = math.ceil((top - p.y) * scale) + 1
+	local last = math.floor((height - bottom - p.y) * scale) - 2
+	if first < 0 or last >= p.ph or last - first < 4 then return p end
+	local compact = table.clone(p)
+	compact.skipAfter = first
+	compact.skippedRows = last - first
+	compact.ph -= last - first
+	return compact
+end
+
+local function expandRows(p: Prepared, data: buffer): buffer
+	local skipped = p.skippedRows
+	if not skipped then return data end
+	local stride = p.pw * 4
+	local head = (assert(p.skipAfter) + 1) * stride
+	local result = buffer.create(buffer.len(data) + skipped * stride)
+	buffer.copy(result, 0, data, 0, head)
+	local copied = 1
+	while copied <= skipped do
+		local rows = math.min(copied, skipped + 1 - copied)
+		buffer.copy(result, head + (copied - 1) * stride, result, head - stride, rows * stride)
+		copied += rows
+	end
+	buffer.copy(result, head + skipped * stride, data, head)
+	return result
+end
+
 local function pixels(view: View, spec: Spec, p: Prepared, width: number, height: number): (buffer?, string?)
 	width = if p.slice then p.slice.bodyWidth else width
-	local count = p.pw * p.ph
 	local black, visible = true, false
 	for _, layer in spec.layers do
 		local c = layer.color
@@ -474,7 +524,9 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 			if c.r ~= 0 or c.g ~= 0 or c.b ~= 0 then black = false end
 		end
 	end
-	if not visible then return buffer.create(count * 4), nil end
+	if not visible then return buffer.create(p.pw * p.ph * 4), nil end
+	p = compactRows(spec, p, height)
+	local count = p.pw * p.ph
 	local run = view.running
 	local workspace = if run then view.workspace else nil
 	if workspace and workspace.count == count then
@@ -499,7 +551,7 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 	local border = spec.border
 	local key = string.format("%.17g:%.17g:%.17g:%.17g:%d:%d:%.17g", width, height, p.x, p.y, p.pw, p.ph, border)
 		.. ":" .. tostring(p.columnOffset or 0) .. ":" .. tostring(p.discardLeft or 0) .. ":"
-		.. table.concat(outerR, ":")
+		.. tostring(p.skipAfter) .. ":" .. tostring(p.skippedRows) .. ":" .. table.concat(outerR, ":")
 	local cache = view.cache
 	if not cache or cache.key ~= key then
 		local outerClip = coverage(p, 0, 0, width, height, outerR, true)
@@ -573,7 +625,7 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 				if run then alpha[i] = 0 end
 			end
 		end
-		return data, nil
+		return expandRows(p, data), nil
 	end
 	for i = 1, count do
 		local a = alpha[i]
@@ -587,7 +639,7 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 			end
 		end
 	end
-	return data, nil
+	return expandRows(p, data), nil
 end
 
 local function upload(image: EditableImage, p: Prepared, data: buffer)
