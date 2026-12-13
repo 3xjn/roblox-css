@@ -17,6 +17,9 @@ export type Metrics = {
 	-- Optional native shaper calibration. The font's measured span at
 	-- TextSize N is N + nativeSizeBias pixels from ascent to descent.
 	nativeSizeBias: number?,
+	-- Optional reference TextSize for estimating fractional CSS advances
+	-- with a scalable font. Painted glyphs retain their native pixel size.
+	nativeAdvanceSize: number?,
 }
 export type Context = {
 	initialFontSize: number,

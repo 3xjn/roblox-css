@@ -68,6 +68,8 @@ export interface FontMetrics {
   readonly normalLineHeight?: number;
   readonly ascent?: number;
   readonly descent?: number;
+  readonly nativeSizeBias?: number;
+  readonly nativeAdvanceSize?: number;
 }
 
 /** Feature values already satisfied by the supplied font; never inferred from its name. */

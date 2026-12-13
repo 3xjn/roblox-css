@@ -192,22 +192,48 @@ function TextLine.resolve(
 		return nil, "text-line-native-baseline-calibration-required"
 	end
 	local bounds, measureFailure = context.measureText(text, shape)
-	if not bounds then
+	if not bounds and measureFailure ~= "pending-text-measurement" then
 		return nil, measureFailure or "text-line-measurement-unavailable"
 	end
-	if not finite(bounds.X) or not finite(bounds.Y) or bounds.X < 0 or bounds.Y < 0 then
+	if bounds and (not finite(bounds.X) or not finite(bounds.Y) or bounds.X < 0 or bounds.Y < 0) then
 		return nil, "invalid-text-line-measurement"
 	end
 	if not context.geometry then
-		if wrap and bounds.X > context.width and not context.selectedLine then
+		-- Native glyphs use whole-pixel sizes. For calibrated scalable faces,
+		-- measure the whole shaped run at a larger size to reduce rounding
+		-- in layout. Preserve the actual paint bounds and native line height.
+		local advance = if bounds then bounds.X else 0
+		local metrics = font.metrics
+		local reference = metrics and metrics.nativeAdvanceSize
+		if reference and metrics and size > 0 then
+			local bias = metrics.nativeSizeBias
+			if not bias or not metrics.ascent or not metrics.descent or reference % 1 ~= 0
+				or reference < 1 or reference > 100 or reference + bias <= 0 then
+				return nil, "invalid-native-advance-calibration"
+			end
+			if reference > shape.size then
+				-- Queue both requests in the same measurement pass on a cold miss.
+				local sample, failure = context.measureText(text, {
+					font = shape.font, size = reference, features = features, direction = direction,
+				})
+				if not sample then return nil, failure or "text-line-measurement-unavailable" end
+				advance = sample.X * size * (metrics.ascent + metrics.descent) / (reference + bias)
+				if not finite(advance) or advance < 0 then return nil, "invalid-text-line-measurement" end
+			end
+		end
+		if not bounds then return nil, measureFailure end
+		if wrap and advance > context.width and not context.selectedLine then
 			return nil, "text-line-wrapping-provider-required"
 		end
+		-- CSS allows glyphs to extend above and below a short line box.
+		-- Keep their center fixed and leave clipping to CSS overflow.
+		local paintHeight = math.max(lineHeight, bounds.Y)
 		local x = if align == "center"
-			then (context.width - bounds.X) / 2
-			elseif align == "end" or align == "right" then context.width - bounds.X
+			then (context.width - advance) / 2
+			elseif align == "end" or align == "right" then context.width - advance
 			else 0
 		return {
-			advance = bounds.X,
+			advance = advance,
 			height = lineHeight,
 			runs = {
 				{
@@ -215,15 +241,16 @@ function TextLine.resolve(
 					source = node,
 					text = text,
 					x = x,
-					y = 0,
+					y = (lineHeight - paintHeight) / 2,
 					width = bounds.X,
-					height = lineHeight,
+					height = paintHeight,
 					verticalAlign = "center",
 				},
 			},
 		},
 			nil
 	end
+	if not bounds then return nil, measureFailure end
 	local geometry, geometryFailure = context.geometry(style, text, shape, bounds)
 	if not geometry then
 		return nil, geometryFailure or "text-line-native-geometry-unavailable"
