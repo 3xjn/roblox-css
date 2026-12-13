@@ -370,15 +370,21 @@ local function coverage(
 end
 
 local function blur(values: { number }, width: number, height: number, sigma: number, clip: { number },
-	firstColumn: number, mirrors: { [number]: number }): ({ number }, { number })
+	firstColumn: number, mirrors: { [number]: number }, destination: { number }?, alpha: number): ({ number }, { number })
 	local indices, weights = {}, {}
+	local function store(i: number, value: number)
+		if not (value > 0) then return end
+		if destination then
+			local a = value * alpha
+			destination[i] = a + destination[i] * (1 - a)
+		else
+			table.insert(indices, i)
+			table.insert(weights, value)
+		end
+	end
 	if sigma == 0 then
 		for i, coverageValue in values do
-			local value = coverageValue * clip[i]
-			if value > 0 then
-				table.insert(indices, i)
-				table.insert(weights, value)
-			end
+			store(i, coverageValue * clip[i])
 		end
 		return indices, weights
 	end
@@ -473,10 +479,32 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 		local firstOffset = math.max(-radius, firstActive-y)
 		local lastOffset = math.min(radius, lastActive-y)
 		local firstRow = (y + firstOffset) * width + 1
-		for x = firstColumn, width - 1 do
+		local x = firstColumn
+		while x < width do
 			local i = y * width + x + 1
 			local opacity = clip[i]
 			if opacity == 0 then
+				x += 1
+				continue
+			end
+			-- Neighboring columns share the filter taps. Each accumulator
+			-- retains double precision and the scalar summation order.
+			if not repeated and x+3 < width and clip[i+1] > 0 and clip[i+2] > 0 and clip[i+3] > 0 then
+				local a,b,c,d = 0,0,0,0
+				local sample = firstRow + x
+				for k = firstOffset + radius + 1, lastOffset + radius + 1 do
+					local weight = kernel[k]
+					a += horizontal[sample] * weight
+					b += horizontal[sample+1] * weight
+					c += horizontal[sample+2] * weight
+					d += horizontal[sample+3] * weight
+					sample += width
+				end
+				store(i, math.clamp(a, 0, 1) * opacity)
+				store(i+1, math.clamp(b, 0, 1) * clip[i+1])
+				store(i+2, math.clamp(c, 0, 1) * clip[i+2])
+				store(i+3, math.clamp(d, 0, 1) * clip[i+3])
+				x += 4
 				continue
 			end
 			local sum = if repeated then repeated[x+1] else nil
@@ -489,11 +517,8 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 				end
 				if repeated then repeated[x+1] = sum end
 			end
-			local value = math.clamp(sum, 0, 1) * opacity
-			if value > 0 then
-				table.insert(indices, i)
-				table.insert(weights, value)
-			end
+			store(i, math.clamp(sum, 0, 1) * opacity)
+			x += 1
 		end
 	end
 	return indices, weights
@@ -628,7 +653,13 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 		else
 			local mirrors = {}
 			local mask = coverage(p, left, top, right, bottom, shapeR, layer.inset, mirrors)
-			local indices, values = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips, p.discardLeft or 0, mirrors)
+			-- A transient resize strip is assembled into the final RGBA
+			-- image immediately. Composite black layers without allocating
+			-- sparse color-animation masks for the discarded strip.
+			local destination = if p.columnOffset and black and visible > 1 and not run then alpha else nil
+			local indices, values = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips,
+				p.discardLeft or 0, mirrors, destination, 1 - color.transparency)
+			if destination then continue end
 			raster = { key = maskKey, indices = indices, values = values }
 			masks.layers[index] = raster
 		end

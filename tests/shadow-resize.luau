@@ -58,6 +58,11 @@ exercise({border=1.25,corners={topLeft=2,topRight=7.7,bottomLeft=4.8,bottomRight
 	layers={layer(-1.25,1.5,1.75,0.8,true),layer(2,-1,3.25,1.5,false)}},18.75)
 exercise({border=2,layers={layer(-3,2,0,-1,false),layer(0,0,0,3,true)}},19)
 exercise({border=1,layers={layer(0,-1,0,0,false)}},30)
+-- Multi-layer black strips composite directly. Exercise the fallback to
+-- reusable color masks when exercise() subsequently changes the tint.
+local black = {layer(0,1,3,0,false),layer(0,1,2,-1,false),layer(0,-1,0,0,true)}
+for _,item in black do item.color={r=0,g=0,b=0,alpha=0.05} end
+exercise({border=1,corners={topLeft=8,topRight=8,bottomLeft=8,bottomRight=8},layers=black},30)
 -- Exercise the same retained workspace as an animation, including a
 -- transparent frame between color changes. RGB never affects coverage.
 do
