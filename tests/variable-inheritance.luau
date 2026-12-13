@@ -46,4 +46,72 @@ replacement.variables = {["--color"]=word("blue")}
 replacement.unresolvedVariables = {}
 assert(check(replacement, {}).variables["--color"][1].value == "blue")
 check(parent, {})
+-- A variable passes through an intermediate element without substitution.
+-- The leaf reads it indirectly, including when it is initially absent.
+local storage = game.ReplicatedStorage
+local root = require(storage.RobloxStylingDemo.Css.StyleRoot)
+local sheet = require(storage.CompiledCossExample.Stylesheet)
+local passes = 0
+local tree = root.createRoot(sheet, {
+	environment = {viewportWidth=1100, viewportHeight=720, initialFontSize=16, mediaType="screen"},
+	onProfile = function(sample)
+		if sample.phase == "style.values" then passes += 1 end
+	end,
+})
+local function px(n)
+	return {kind="dimension", value=tostring(n), unit="px"}
+end
+local function ref(name)
+	return {kind="function", value="var", children={{kind="word", value=name}, {kind="div", value=","}, px(9)}}
+end
+local function declaration(key, token)
+	return {kind="declaration", property=key, tokens={token}, value=token.value, important=false, validity="valid"}
+end
+local top = tree:add({tag="div"})
+local middle = tree:add({tag="div"}, top)
+local leaf = tree:add({tag="div", inlineStyle={declarations={
+	declaration("--alias", ref("--gap")), declaration("width", ref("--alias")),
+}}}, middle)
+assert(tree:flushSync())
+local old = tree:getComputedStyle(middle)
+local function change(n, extra)
+	local declarations = {}
+	if n then table.insert(declarations, declaration("--gap", px(n))) end
+	if extra then table.insert(declarations, declaration("--unused", px(extra))) end
+	passes = 0
+	tree:update(top, {inlineStyle={declarations=declarations}})
+	assert(tree:flushSync())
+	local now = tree:getComputedStyle(middle)
+	assert(now ~= old and now.variables ~= old.variables)
+	local value = now.variables["--gap"]
+	assert((value and tonumber(value[1].value)) == n)
+	assert(tonumber(tree:getComputedStyle(leaf).properties.width[1].value) == (n or 9))
+	local previous = old
+	old = now
+	return previous
+end
+assert(not change(12).variables["--gap"])
+assert(passes == 2, "Only the provider and consumer should resolve values: " .. passes)
+change(12, 1)
+assert(passes == 1, "Unused variables should propagate without consuming them: " .. passes)
+assert(change(24, 1).variables["--gap"][1].value == "12")
+assert(change(nil).variables["--gap"][1].value == "24")
+-- Recomputing a different declaration can reuse the prepared width.
+-- Its dependency must remain live even when that computation was cached.
+local direct = tree:add({tag="div", inlineStyle={declarations={
+	declaration("width", ref("--gap")), declaration("height", ref("--unused")),
+}}}, middle)
+local shadow = tree:add({tag="div", inlineStyle={declarations={
+	declaration("--gap", px(7)), declaration("width", ref("--gap")),
+}}}, middle)
+assert(tree:flushSync())
+change(31, 16)
+change(31, 25)
+assert(tonumber(tree:getComputedStyle(direct).properties.height[1].value) == 25)
+change(48, 25)
+assert(tonumber(tree:getComputedStyle(direct).properties.width[1].value) == 48)
+assert(tonumber(tree:getComputedStyle(shadow).properties.width[1].value) == 7)
+change(nil)
+assert(tonumber(tree:getComputedStyle(direct).properties.width[1].value) == 9)
+tree:destroy()
 return true

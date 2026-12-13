@@ -399,7 +399,8 @@ local function sameParentVariables(
 	a: ComputedStyle,
 	b: ComputedStyle,
 	reads: { [string]: boolean }?,
-	registrations: { [string]: Types.Registration }
+	registrations: { [string]: Types.Registration },
+	changes: { [string]: boolean }?
 ): boolean
 	if not reads then
 		return sameMap(a.variables, b.variables)
@@ -409,13 +410,15 @@ local function sameParentVariables(
 		if parentVariable(name, reads, registrations) then
 			local other = b.variables[name]
 			if not other or not sameTokens(tokens, other) then
-				return false
+				if not changes then return false end
+				changes[name] = true
 			end
 		end
 	end
 	for name in b.variables do
 		if a.variables[name] == nil and parentVariable(name, reads, registrations) then
-			return false
+			if not changes then return false end
+			changes[name] = true
 		end
 	end
 	if a.unresolvedVariables then
@@ -511,7 +514,7 @@ end
 -- When only unspecified inherited properties changed, their computed tokens
 -- already belong to the parent. Keep the child's resolved declarations and
 -- replace those inherited fields without redoing substitution or typography.
--- Changed variables, font inputs or parent lookups, and local winners for a
+-- Referenced variables, font inputs or parent lookups, and local winners for a
 -- changed inherited field, retain the ordinary path. Old snapshots stay intact.
 local function reinheritStyle(
 	cached: CascadeResult,
@@ -520,13 +523,22 @@ local function reinheritStyle(
 	registrations: { [string]: Types.Registration }
 ): (ComputedStyle?, Variables.ParentReads?)
 	local previous, computed, reads = cached.parent, cached.computed, cached.parentReads
+	local changes: { [string]: boolean } = {}
 	if
 		not previous
 		or not computed
 		or not reads
-		or not sameParentVariables(previous, parent, reads.variables, registrations)
+		or not reads.substitutions
+		or not sameParentVariables(previous, parent, reads.variables, registrations, changes)
 	then
 		return nil, nil
+	end
+	-- An unconsumed variable still flows to descendants and CSSOM. Only
+	-- project plain inheritance. Registered defaults, local shadowing,
+	-- pending failures and explicit reads require full substitution.
+	for name in changes do
+		if registrations[name] or cached.winners[name] or reads.substitutions[name]
+			or (reads.variables and reads.variables[name]) then return nil, nil end
 	end
 	for _, property in parentTypography do
 		if not sameParentProperty(previous, parent, property) then
@@ -593,6 +605,11 @@ local function reinheritStyle(
 		if previous.properties[property] == nil and not inherit(property) then
 			return nil, nil
 		end
+	end
+	if next(changes) then
+		if result == computed then result = table.clone(computed) end
+		result.variables = table.clone(computed.variables)
+		for name in changes do result.variables[name] = parent.variables[name] end
 	end
 	return result, nextReads
 end
@@ -1013,7 +1030,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					local parentReads: Variables.ParentReads? = if trackCascades
 							and self._options.fontSizeKeywords == nil
 							and self._options.initialFontMetrics == nil
-						then { properties = {}, lookups = {}, variables = {} }
+						then { properties = {}, lookups = {}, variables = {}, substitutions = {} }
 						else nil
 					local metadata = self._sheet.properties
 					if self._hasLogical then

@@ -19,6 +19,8 @@ export type ParentReads = {
 	lookups: { [string]: boolean },
 	-- Explicit inheritance can read even an inherits:false registration.
 	variables: { [string]: boolean }?,
+	-- Record missing names too, since a later declaration can replace a fallback.
+	substitutions: { [string]: boolean }?,
 }
 type ValueEntry = {
 	declaration: Types.Declaration,
@@ -296,6 +298,7 @@ function Variables.compute(
 				if not name then
 					return nil, nil
 				end
+				if parentReads and parentReads.substitutions then parentReads.substitutions[name] = true end
 				local replacement = resolveVariable(name)
 				if pendingVariables[name] then
 					return tokens, pendingVariables[name]
@@ -475,6 +478,9 @@ function Variables.compute(
 					end
 				end
 				if same then
+					if parentReads and parentReads.substitutions then
+						for name in retained.dependencies do parentReads.substitutions[name] = true end
+					end
 					result.properties[property] = retained.tokens
 					result.priorities[property] = original.priority
 					result.unresolved[property] = nil
