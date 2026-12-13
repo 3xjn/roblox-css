@@ -45,6 +45,10 @@ local function run()
 	props.zIndex=2
 	update()
 	assert(host:getPlaybacks(box)[1]==handle,"Unrelated paint restarted transition")
+	local sampled = geometry()
+	props.zIndex=3
+	update()
+	assert(geometry()==sampled,"Same-frame style changes advanced layout motion")
 	props.height="0px"
 	update()
 	local reverse=assert(host:getPlaybacks(box)[1])
@@ -56,6 +60,10 @@ local function run()
 	update()
 	local both=host:getPlaybacks(box)
 	assert(#both==2,"Expected two independent dimensions")
+	local style=host:getComputedStyle(box)
+	host:invalidateScene(false)
+	assert(host:flushSync())
+	assert(host:getComputedStyle(box)==style,"Repeated layout lost the committed sample")
 	task.wait(.36)
 	assert(geometry()==80 and host:getLayoutBox(box).width==140)
 	props.height="auto"

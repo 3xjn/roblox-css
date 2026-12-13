@@ -11,8 +11,8 @@ local operations: Values.Operations<number> = table.freeze({
 	end,
 })
 
-local function create(parent: Instance, name: string, paint: (number) -> (), settled: () -> ()): Controller
-	return Values.create(parent, name, operations, paint, settled)
+local function create(parent: Instance, name: string, paint: (number) -> (), settled: () -> (), now: (() -> number)?): Controller
+	return Values.create(parent, name, operations, paint, settled, now)
 end
 
 return { create = create }

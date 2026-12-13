@@ -28,6 +28,7 @@ function LayoutTransitions.create(parent: Instance, invalidate: () -> ())
 	local boxes: {[SceneTypes.Key]: SceneTypes.Box} = {}
 	local displayed: Styles = {}
 	local running: Tracks = {}
+	local displayedAt: number? = nil
 	local fresh: {Scalar.Controller} = {}
 	local muted = false
 	local function repaint()
@@ -39,6 +40,7 @@ function LayoutTransitions.create(parent: Instance, invalidate: () -> ())
 		muted = false
 	end
 	local function prepare(snapshot: SceneTypes.Snapshot): (SceneTypes.Plan) -> ()
+		local now = time()
 		local authored = snapshot.styles
 		local nextTracks: Tracks = {}
 		local programs: {[Types.Node]: {Values.Plan<number>}} = {}
@@ -46,6 +48,16 @@ function LayoutTransitions.create(parent: Instance, invalidate: () -> ())
 		for node, style in authored do
 			local before = previous[node]
 			local current = running[node]
+			-- Retain the sampled style identity for the formatter, but only
+			-- while every length still has its committed playback.
+			if current and before == style and displayedAt == now
+				and (not current.width or current.width:active())
+				and (not current.height or current.height:active()) then
+				if snapshot.styles == authored then snapshot.styles = table.clone(authored) end
+				snapshot.styles[node] = displayed[node]
+				nextTracks[node] = current
+				continue
+			end
 			local properties = style.properties
 			if not before or not boxes[node] or (not current and (before == style or
 				(not properties["transition-duration"] and not properties["transition-delay"]))) then continue end
@@ -66,7 +78,9 @@ function LayoutTransitions.create(parent: Instance, invalidate: () -> ())
 						if config.duration + config.delay <= 0 then continue end
 						local origin = length(before, name, {rootFontSize=boxes[node].lengths.rootFontSize or context.rootFontSize})
 						if not origin or origin == target then continue end
-						controller = Scalar.create(parent, "CssLayoutProgress", repaint, function() end)
+						-- Synchronous layout reads and retargeting in one simulation
+						-- step must see the same sample, even across multiple commits.
+						controller = Scalar.create(parent, "CssLayoutProgress", repaint, function() end, time)
 						table.insert(fresh, controller)
 						muted = true
 						controller:apply(origin, nil)
@@ -111,6 +125,7 @@ function LayoutTransitions.create(parent: Instance, invalidate: () -> ())
 			table.clear(fresh)
 			boxes = plan.boxes
 			previous, displayed, running = authored, snapshot.styles, nextTracks
+			displayedAt = now
 			muted = false
 		end
 	end
