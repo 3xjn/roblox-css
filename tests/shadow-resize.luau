@@ -81,6 +81,28 @@ do
 	view.running=nil
 	shadows.destroy(view)
 end
+-- A single kernel-height crop cannot reuse any vertical sums. Compare
+-- each center row against the full raster across corners and clip changes.
+local rows = 0
+for _, inset in {false, true} do
+	local spec = {border=1.25, corners={topLeft=5,topRight=3,bottomLeft=7,bottomRight=4},
+		layers={layer(0.5,5,2,-0.25,inset)}}
+	local width, height = 41.25, 65.5
+	local plan = assert(shadows.prepare(spec,width,height))
+	local view = shadows.create(parent)
+	local full = buffer.tostring(assert(view.rasterize(view,spec,plan,width,height)))
+	local radius, stride = 6, plan.pw * 4
+	for row = radius, plan.ph - radius - 1 do
+		local crop = table.clone(plan)
+		crop.ph = radius * 2 + 1
+		crop.y += (row - radius) / 2
+		local pixels = buffer.tostring(assert(view.rasterize(view,spec,crop,width,height)))
+		assert(pixels:sub(radius * stride + 1, (radius + 1) * stride)
+			== full:sub(row * stride + 1, (row + 1) * stride), "Vertical blur mismatch at row " .. row)
+		rows += 1
+	end
+	shadows.destroy(view)
+end
 parent:Destroy()
 assert(strips > 30 and cases == uploads and draws < cases)
-return {cases=cases,strips=strips,draws=draws,uploads=uploads}
+return {cases=cases,strips=strips,draws=draws,uploads=uploads,rows=rows}

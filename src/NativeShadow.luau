@@ -379,6 +379,10 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 	local spanEnds: { number } = {}
 	local spanValues: { number } = {}
 	local lastCount = -1
+	-- A full vertical kernel contained in a run of identical rows has
+	-- the same sum at every y. Clip opacity is still sampled per pixel.
+	local uniform = table.create(height, false)
+	local runStart = 0
 	local firstActive, lastActive = height, -1
 	for y = 0, height - 1 do
 		local spanCount = 0
@@ -401,6 +405,8 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 		-- Identical span lists have identical horizontal convolutions. Reuse
 		-- the computed doubles, including every fractional edge sample.
 		local duplicate = same and spanCount == lastCount
+		if not duplicate then runStart = y end
+		if y - runStart >= 2 * radius then uniform[y - radius + 1] = true end
 		lastCount = spanCount
 		if spanCount == 0 then continue end
 		firstActive = math.min(firstActive, y)
@@ -421,7 +427,13 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			horizontal[y * width + x + 1] = sum
 		end
 	end
+	local repeated: {number}? = nil
 	for y = math.max(0, firstActive-radius), math.min(height-1, lastActive+radius) do
+		if not uniform[y+1] then
+			repeated = nil
+		elseif not repeated then
+			repeated = table.create(width)
+		end
 		local firstOffset = math.max(-radius, firstActive-y)
 		local lastOffset = math.min(radius, lastActive-y)
 		local firstRow = (y + firstOffset) * width + 1
@@ -431,11 +443,15 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			if opacity == 0 then
 				continue
 			end
-			local sum = 0
-			local sample = firstRow + x
-			for kernelIndex = firstOffset + radius + 1, lastOffset + radius + 1 do
-				sum += horizontal[sample] * kernel[kernelIndex]
-				sample += width
+			local sum = if repeated then repeated[x+1] else nil
+			if sum == nil then
+				sum = 0
+				local sample = firstRow + x
+				for kernelIndex = firstOffset + radius + 1, lastOffset + radius + 1 do
+					sum += horizontal[sample] * kernel[kernelIndex]
+					sample += width
+				end
+				if repeated then repeated[x+1] = sum end
 			end
 			local value = math.clamp(sum, 0, 1) * opacity
 			if value > 0 then
