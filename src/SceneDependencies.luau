@@ -3,9 +3,16 @@
 local Types = require(script.Parent.Types)
 local SceneDependencies = {}
 
--- A path certifies the complete style/parent context, including ancestors
--- that did not themselves produce a native box. Identity changes propagate
--- through descendants; equal values never substitute for style identity.
+-- Insets are consumed by formatting. After a certified inset-only update,
+-- native paint depends on the same style and the new source placement.
+-- Never use this identity for layout, computed style or event queries.
+local paintBases: { [Types.ComputedStyle]: Types.ComputedStyle } = setmetatable({}, {__mode = "k"}) :: any
+function SceneDependencies.insetProjection(style: Types.ComputedStyle, base: Types.ComputedStyle)
+	paintBases[style] = paintBases[base] or base
+end
+
+-- A path certifies the paint style/parent context, including ancestors
+-- that did not themselves produce a native box.
 export type Path = {
 	read node: Types.Node,
 	read style: Types.ComputedStyle?,
@@ -40,10 +47,12 @@ function SceneDependencies.create(styles: { [Types.Node]: Types.ComputedStyle },
 		end
 		local old = if previous then previous[node] else nil
 		local path: Path
-		if old and old.style == styles[node] and old.parent == parent and old.ancestor == ancestor then
+		local style = styles[node]
+		local paint = if style then paintBases[style] or style else nil
+		if old and old.style == paint and old.parent == parent and old.ancestor == ancestor then
 			path = old
 		else
-			path = { node = node, style = styles[node], parent = parent, ancestor = ancestor }
+			path = { node = node, style = paint, parent = parent, ancestor = ancestor }
 		end
 		paths[node] = path
 		return path

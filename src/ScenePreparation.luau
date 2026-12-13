@@ -119,14 +119,13 @@ export type BoxCache = {
 -- A retained fragment certifies metrics, lengths, text/editor data and runs.
 -- Its caller can still place/reparent/rank the resulting boxes. Those fields
 -- must match before the old native base can be retained across scene layouts.
-local function samePlacement(a: SceneTypes.Box, b: SceneTypes.Box): boolean
+local function samePlacement(a: SceneTypes.Box, b: SceneTypes.Box, allowMove: boolean?): boolean
 	return a.node == b.node
 		and a.owner == b.owner
 		and a.kind == b.kind
 		and a.outOfFlow == b.outOfFlow
 		and a.parent == b.parent
-		and a.x == b.x
-		and a.y == b.y
+		and (allowMove == true or (a.x == b.x and a.y == b.y))
 		and a.width == b.width
 		and a.height == b.height
 		and a.offsetX == b.offsetX
@@ -222,11 +221,12 @@ end
 -- identity comparisons, including logical owners, keys and future additions.
 local sourceData = { metrics = true, lengths = true, baselines = true, editor = true }
 local function sameSource(a: SceneTypes.Box, b: SceneTypes.Box): boolean
-	if not samePlacement(a, b) then
+	if not samePlacement(a, b, true) then
 		return false
 	end
 	local before, after = a :: { [string]: unknown }, b :: { [string]: unknown }
 	for name, value in before do
+		if name == "x" or name == "y" then continue end
 		local current = after[name]
 		if sameValue(value, current) then
 			continue
@@ -815,6 +815,22 @@ function ScenePreparation.prepare(
 			end
 			if unchanged then
 				local prepared = copyBox(cachedBox.base)
+				-- Translation and reference size were checked separately. Only
+				-- the formatted origin may differ from the cached paint base.
+				if prepared.source.x ~= box.x or prepared.source.y ~= box.y then
+					local position, failure = NativeDimensions.pair(
+						box.x + prepared.offsetX, box.y + prepared.offsetY, reference)
+					if not position then return failure end
+					prepared.position = position
+					-- The renderer treats identical bases as proof that the
+					-- native frame needs no writes. Publish a new placement
+					-- identity without mutating the last successful commit.
+					local moved = table.clone(cachedBox)
+					moved.base = table.clone(cachedBox.base)
+					moved.base.position = position
+					moved.base.source = box
+					cachedBox = moved
+				end
 				prepared.source = box
 				local transformFailure = applyTransform(key, prepared, style)
 				if transformFailure then

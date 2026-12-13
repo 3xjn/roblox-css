@@ -4,6 +4,7 @@
 local Types = require(script.Parent.Types)
 local TextSegments = require(script.Parent.TextSegments)
 local Cascade = require(script.Parent.Cascade)
+local SceneDependencies = require(script.Parent.SceneDependencies)
 local Variables = require(script.Parent.Variables)
 local Conditions = require(script.Parent.Conditions)
 local Keyframes = require(script.Parent.Keyframes)
@@ -319,6 +320,7 @@ local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCa
 	if not before or #before ~= #after or not old or not entry.physical
 		or next(old.unresolved) or next(old.unresolvedVariables or {}) then return nil end
 	local result: ComputedStyle? = nil
+	local insetOnly = true
 	for i, candidate in after do
 		local prior = before[i]
 		local a, b = prior.declaration, candidate.declaration
@@ -330,12 +332,14 @@ local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCa
 		entry.percentageTargets = targets
 		local name = targets[i]
 		if not name then return nil end
+		if name == "width" or name == "height" then insetOnly = false end
 		if not result then
 			result = table.clone(old)
 			result.properties = table.clone(old.properties)
 		end
 		result.properties[name] = b.tokens
 	end
+	if result and insetOnly then SceneDependencies.insetProjection(result, old) end
 	return result or old
 end
 

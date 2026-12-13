@@ -160,6 +160,19 @@ local function mix(token: Token, context: Context): (Color?, string?)
 	return { r = r, g = g, b = blue, alpha = alpha * alphaScale }, nil
 end
 
+-- Dynamic inline values can arrive without the compiler's color metadata.
+local function hexadecimal(text: string): Color?
+	local digits = #text - 1
+	if digits ~= 3 and digits ~= 4 and digits ~= 6 and digits ~= 8 then return nil end
+	if not text:match("^#%x+$") then return nil end
+	local width = if digits <= 4 then 1 else 2
+	local function channel(i: number): number
+		local start = 2 + i * width
+		return assert(tonumber(text:sub(start, start + width - 1), 16)) / (if width == 1 then 15 else 255)
+	end
+	return {r=channel(0),g=channel(1),b=channel(2),alpha=if digits == 4 * width then channel(3) else 1}
+end
+
 resolve = function(tokens: { Token }, context: Context): (Color?, string?)
 	local parts = significant(tokens)
 	if #parts ~= 1 then
@@ -168,6 +181,10 @@ resolve = function(tokens: { Token }, context: Context): (Color?, string?)
 	local token = parts[1]
 	if token.color then
 		return token.color, nil
+	end
+	if token.kind == "word" and token.value:sub(1,1) == "#" then
+		local color = hexadecimal(token.value)
+		if color then return color, nil end
 	end
 	if token.kind == "word" and string.lower(token.value) == "currentcolor" then
 		return context.currentColor, if context.currentColor then nil else "current-color-required"

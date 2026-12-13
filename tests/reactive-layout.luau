@@ -2,6 +2,15 @@
 -- Run in a Studio client with RobloxStylingDemo.Css installed.
 local css = game.ReplicatedStorage.RobloxStylingDemo.Css
 local host = require(css.NativeHost)
+local colors = require(css.Colors)
+for _, literal in {"#F08", "#F08a", "#FF0088", "#ff0088AA"} do
+	local value = assert(colors.resolve({{kind="word",value=literal}},{}))
+	assert(value.r==1 and value.g==0 and value.b==8/15)
+	assert(value.alpha==(if #literal==5 or #literal==9 then 2/3 else 1))
+end
+for _, literal in {"#1", "#fff00", "#rrff00", "#000000000"} do
+	assert(not colors.resolve({{kind="word",value=literal}},{}))
+end
 local react = css.Parent.CssReact
 local normalize = require(react.Html).normalizeStyle
 local toInline = require(react.StyleObjects).toInline
@@ -40,14 +49,20 @@ local function make()
 	return result
 end
 local fast, reference = make(), make()
-local count, hits = 0, 0
+local count, hits, placements = 0, 0, 0
 local function check(amount, mutate, expectReuse)
 	local original = fast.plan.boxes[fast.nodes[1]]
+	local previous = fast.host._renderer._boxCache.keys[fast.nodes[3]]
 	for _, tree in {fast,reference} do
 		if mutate then mutate(tree) end
 		tree:set(2,"width",amount)
 		tree:set(3,"left",amount)
-		if tree == reference then tree.host._clearSceneCache() end
+		if tree == reference then
+			tree.host._clearSceneCache()
+			tree.host._styles:invalidate()
+			tree.host._renderer._boxCache = nil
+			table.clear(tree.host._renderer._paintCache)
+		end
 		assert(tree.host:flushSync())
 	end
 	for i,node in fast.nodes do
@@ -61,6 +76,11 @@ local function check(amount, mutate, expectReuse)
 			and (view.AbsoluteSize - other.AbsoluteSize).Magnitude < 0.001, amount .. " native mismatch on " .. i)
 	end
 	if expectReuse then
+		local current = fast.host._renderer._boxCache.keys[fast.nodes[3]]
+		if previous and current and current.base.nativePaint == previous.base.nativePaint then
+			assert(current.base ~= previous.base and current.base.position ~= previous.base.position)
+			placements += 1
+		end
 		assert(fast.plan.boxes[fast.nodes[1]] == original, "unnecessary layout at " .. amount)
 		hits += 1
 	end
@@ -68,6 +88,15 @@ local function check(amount, mutate, expectReuse)
 end
 local ok, reason = pcall(function()
 	for _, value in {"0%", "0.25%", "23.5%", "50%", "100%", "120%", "1%"} do check(value,nil,true) end
+	assert(placements > 0, "No moved box reused paint")
+	check("20%",function(t) t:set(3,"top","25%") end,false)
+	check("55%",function(t) t:set(3,"top","50%") end,false)
+	check("60%",function(t) t:set(3,"width","24px") end,false)
+	check("61%",function(t) t:set(3,"backgroundColor","#ff0000") end,false)
+	check("62%",function(t) t:set(3,"backgroundColor","#0000ff") end,false)
+	local anchor = fast.host:getGuiObject(fast.nodes[3])
+	assert(anchor.BackgroundColor3==Color3.fromRGB(0,0,255),"moved box retained stale paint")
+	check("63%",nil,true)
 	check("25%",function(t) t:set(1,"width","300px") end,false)
 	check("75%",nil,true)
 	check("50%",function(t) t:set(2,"marginLeft","auto") end,false)
@@ -79,4 +108,4 @@ fast.host:destroy()
 reference.host:destroy()
 root:Destroy()
 assert(ok, reason)
-return {cases=count, reused=hits}
+return {cases=count, reused=hits, placements=placements}
