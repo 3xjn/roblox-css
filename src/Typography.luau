@@ -143,6 +143,25 @@ local function lengths(context: Context, size: number?, lineHeight: number?, met
 	}
 end
 
+-- Test after var() substitution but before lengths compute to pixels.
+-- Other viewport-relative lengths are resolved later by the formatter.
+local function viewportTokens(tokens: { Token }): boolean
+	for _, token in tokens do
+		local unit = token.unit and string.lower(token.unit)
+		if unit == "vw" or unit == "vh" or unit == "vmin" or unit == "vmax" then return true end
+		if token.children and viewportTokens(token.children) then return true end
+	end
+	return false
+end
+
+function Typography.dependsOnViewport(style: Types.ComputedStyle): boolean
+	for _, name in { "font-size", "line-height", "letter-spacing", "word-spacing", "tab-size" } do
+		local tokens = style.properties[name]
+		if tokens and viewportTokens(tokens) then return true end
+	end
+	return false
+end
+
 function Typography.resolve(
 	style: Types.ComputedStyle,
 	parent: Types.ComputedStyle?,

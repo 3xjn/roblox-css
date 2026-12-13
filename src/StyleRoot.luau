@@ -53,6 +53,9 @@ export type RootOptions = {
 
 type SelectorChanges = { base: number, fields: { [string]: number } }
 type CascadeResult = {
+	environment: Conditions.Environment,
+	conditions: { [Types.Condition]: boolean }?,
+	viewportTypography: boolean?,
 	matches: Cascade.Matches?,
 	inputs: { [Node]: number }?,
 	reads: { [Node]: { [string]: boolean } },
@@ -863,6 +866,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 				local conditionKnown: { [Types.Condition]: boolean } = {}
 				local conditionValues: { [Types.Condition]: boolean } = {}
 				local conditionEnvironment = self._environment
+				local observed: { [Types.Condition]: boolean }? = nil
 				local function matchCondition(condition: Types.Condition, target: Node): boolean?
 					local callback, supports = self._options.matchCondition, self._options.supportsDeclaration
 					if callback then
@@ -889,6 +893,17 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					conditionValues[condition] = matched
 					return matched
 				end
+				local function observeCondition(condition: Types.Condition, target: Node): boolean?
+					local value = matchCondition(condition, target)
+					if trackCascades then
+						local reads = observed or {}
+						-- Keep negative reads, including unsupported conditions.
+						-- A nil result never validates against the boolean snapshot.
+						reads[condition] = value == true
+						observed = reads
+					end
+					return value
+				end
 				local inheritance: Variables.InheritanceCache? = if trackCascades then {} else nil
 				local deltas: ParentDeltas = {}
 				local function calculateStyle(
@@ -908,6 +923,19 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					local cached = if reuseCascades and self._revision == revision
 						then entries and entries[target]
 						else nil
+					if cached and cached.environment ~= self._environment then
+						if cached.viewportTypography ~= false then
+							cached = nil
+						else
+							for condition, before in cached.conditions or {} do
+								if matchCondition(condition, node) ~= before then
+									cached = nil
+									break
+								end
+							end
+							if cached then cached.environment = self._environment end
+						end
+					end
 					local scope = node
 					while scope.parent do
 						scope = scope.parent
@@ -980,13 +1008,14 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						-- can reject an unrelated node before a relational traversal.
 						local matches: Cascade.Matches
 						local plan: Cascade.MatchPlan? = nil
+						observed = if retained and cached then cached.conditions else nil
 						if retained then
 							matches = retained
 						else
 							matches, plan = matchRules(
 								self._sheet,
 								node,
-								matchCondition,
+								observeCondition,
 								self._diagnose,
 								pseudoElement,
 								function(input: Node, field: string?, other: string?)
@@ -1007,6 +1036,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						end
 						local old = entries and entries[target]
 						if old and not retained and reuseCascades and self._revision == revision
+							and (old.environment == self._environment or old.viewportTypography == false)
 							and old.computed and old.matches and old.inlineCandidates == inline
 							and old.tag == node.tag and old.id == node.id and old.className == node.className
 							and old.rootFontSize == rootFontSize and old.rootLineHeight == rootLineHeight
@@ -1016,6 +1046,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							-- observe different branches. Publish the new dependencies.
 							observeInputs(self, node, old.inputs, inputs)
 							old.inputs, old.reads, old.scope, old.parent = inputs, reads, scope, parent
+							old.environment, old.conditions = self._environment, observed
 							if old.localInputs then old.localValues = localValues(node, old.states) end
 							return old.computed, old.metrics
 						end
@@ -1045,6 +1076,8 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 								)
 							end
 							entries[target] = {
+								environment = self._environment,
+								conditions = observed,
 								inputs = inputs,
 								reads = reads,
 								localInputs = localInputs,
@@ -1167,6 +1200,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							local entry = results[target]
 							if entry then
 								entry.values = valueCache
+								entry.viewportTypography = Typography.dependsOnViewport(computed)
 								entry.parentReads = parentReads
 								entry.parent, entry.rootFontSize, entry.rootLineHeight =
 									parent, rootFontSize, rootLineHeight
@@ -1417,7 +1451,17 @@ end
 
 function StyleRoot.setEnvironment(self: Root, environment: Conditions.Environment)
 	assert(not self._destroyed, "CSS root has been destroyed")
+	local previous = self._environment
 	self._environment = copyEnvironment(environment)
+	if canScopeInputs(self._options) and (not self._options.fonts or Fonts.hasDefaultMetrics(self._options.fonts))
+		and (previous.viewportWidth ~= environment.viewportWidth or previous.viewportHeight ~= environment.viewportHeight)
+		and previous.mediaType == environment.mediaType and previous.initialFontSize == environment.initialFontSize
+		and sameInputs(previous.features or {}, environment.features or {}) then
+		-- Revisit the full tree, rechecking each observed media condition.
+		-- The native scene still receives the new viewport for layout.
+		self:_invalidate(nil, true)
+		return
+	end
 	self:invalidate()
 end
 
