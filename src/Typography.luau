@@ -14,6 +14,9 @@ export type Metrics = {
 	-- Authoritative font ascent/descent in em units, used by inline struts.
 	ascent: number?,
 	descent: number?,
+	-- Optional native shaper calibration. The font's measured span at
+	-- TextSize N is N + nativeSizeBias pixels from ascent to descent.
+	nativeSizeBias: number?,
 }
 export type Context = {
 	initialFontSize: number,
@@ -82,6 +85,17 @@ local function weight(style: Types.ComputedStyle?): number?
 	end
 	local measured = Measurements.resolve(tokens, {})
 	return if measured and measured.dimension == "number" then measured.value else nil
+end
+
+-- CSS lengths and line boxes stay in CSS pixels. Only the glyph backend
+-- needs the nearest integer TextSize for the registered font's em square.
+function Typography.nativeTextSize(size: number, metrics: Metrics?): number
+	if size == 0 or not metrics or not metrics.nativeSizeBias then return size end
+	local ascent, descent = metrics.ascent, metrics.descent
+	assert(ascent and descent and ascent >= 0 and descent >= 0 and ascent + descent > 0
+		and ascent + descent < math.huge and math.abs(metrics.nativeSizeBias) < math.huge,
+		"Calibrated fonts require finite ascent, descent and native size bias")
+	return math.max(1, math.round(size * (ascent + descent) - metrics.nativeSizeBias))
 end
 
 function Typography.lineHeight(style: Types.ComputedStyle, metrics: Metrics?): number?

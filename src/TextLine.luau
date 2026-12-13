@@ -186,7 +186,9 @@ function TextLine.resolve(
 	if not features then
 		return nil, featureFailure
 	end
-	local shape: TextMeasurement.Shape = { font = font.font, size = size, features = features, direction = direction }
+	local shape: TextMeasurement.Shape = {
+		font = font.font, size = Typography.nativeTextSize(size, font.metrics), features = features, direction = direction,
+	}
 	if not context.measureText then
 		return nil, "text-line-measurement-reader-required"
 	end

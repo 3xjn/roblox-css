@@ -121,7 +121,7 @@ function GlyphStyle.resolve(style: Types.ComputedStyle, fonts: Fonts.Provider, c
 	end
 	return {
 		font = face.font,
-		size = size,
+		size = Typography.nativeTextSize(size, face.metrics),
 		color = color,
 		features = features,
 		direction = direction,
