@@ -3,7 +3,9 @@
 local Types = require(script.Parent.Types)
 type Token = Types.SelectorToken
 type Node = Types.Node
-export type Observer = (Node) -> ()
+-- A node observation always guards identity, selector anchors and ancestry.
+-- Optional fields distinguish state/attribute reads and child-list walks.
+export type Observer = (Node, string?, string?) -> ()
 
 local Selectors = {}
 
@@ -254,7 +256,7 @@ local function previous(node: Node, observe: Observer?): Node?
 		return nil
 	end
 	if observe then
-		observe(parent)
+		observe(parent, "#children")
 	end
 	local index = table.find(parent.children, node)
 	return if index and index > 1 then parent.children[index - 1] else nil
@@ -302,7 +304,7 @@ end
 
 local function subtreeState(node: Node, state: string, observe: Observer?): boolean
 	if observe then
-		observe(node)
+		observe(node, state, "#children")
 	end
 	if node.states[state] then
 		return true
@@ -339,7 +341,7 @@ local function nthMatches(token: Token, node: Node, scope: Node, observe: Observ
 	end
 	local siblings = if node.parent then node.parent.children else { node }
 	if observe and node.parent then
-		observe(node.parent)
+		observe(node.parent, "#children")
 	end
 	local ofType = string.find(token.value, "of-type", 1, true) ~= nil
 	local count, rank = 0, 0
@@ -384,7 +386,7 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 			end
 		end
 		local relation = if leading and leading.kind == "combinator" then leading.value:match("^%s*(.-)%s*$") else ""
-		local compound = anchorsFirst == true and (relation == "" or relation == ">")
+		local compound = anchorsFirst == true and (relation == "" or relation == ">" or relation == "+" or relation == "~")
 		if compound then
 			for index = start, #tokens do
 				if tokens[index].kind == "combinator" then
@@ -397,7 +399,7 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 		if compound then
 			-- The search already proves this candidate's relation to the anchor.
 			-- Prepared observers only record reads; omit the synthetic :scope
-			-- prefix and, for a child compound, searching deeper descendants.
+			-- prefix and, for child or sibling compounds, deeper descendants.
 			if start ~= 1 then
 				for index = start, #tokens do
 					table.insert(relative, tokens[index])
@@ -412,7 +414,7 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 				table.insert(relative, token)
 			end
 		end
-		local directChildren = compound and relation == ">"
+		local direct = compound and relation ~= ""
 		local function visit(candidate: Node): boolean
 			if observe then
 				observe(candidate)
@@ -420,7 +422,8 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 			if matches(relative, candidate, anchor, observe, anchorsFirst) then
 				return true
 			end
-			if not directChildren then
+			if not direct then
+				if observe and anchorsFirst then observe(candidate, "#children") end
 				for _, child in candidate.children do
 					if visit(child) then
 						return true
@@ -436,11 +439,12 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 			local parent = anchor.parent
 			if parent then
 				if observe then
-					observe(parent)
+					observe(parent, "#children")
 				end
 				local anchorIndex = table.find(parent.children, anchor)
 				if anchorIndex then
-					for index = anchorIndex + 1, #parent.children do
+					local last = if compound and relation == "+" then math.min(anchorIndex + 1, #parent.children) else #parent.children
+					for index = anchorIndex + 1, last do
 						if visit(parent.children[index]) then
 							return true
 						end
@@ -449,7 +453,7 @@ local function hasRelative(children: { Token }, anchor: Node, observe: Observer?
 			end
 		else
 			if observe then
-				observe(anchor)
+				observe(anchor, "#children")
 			end
 			for _, child in anchor.children do
 				if visit(child) then
@@ -473,7 +477,7 @@ local function structuralMatches(value: string, node: Node, scope: Node, observe
 	end
 	local siblings = if node.parent then node.parent.children else { node }
 	if observe and node.parent then
-		observe(node.parent)
+		observe(node.parent, "#children")
 	end
 	local first = true
 	local last = true
@@ -504,7 +508,11 @@ end
 
 local function simpleMatches(token: Token, node: Node, scope: Node, observe: Observer?, anchorsFirst: boolean?): boolean
 	if observe then
-		observe(node)
+		local field = if token.kind == "attribute" then "@" .. (token.attribute or "")
+			elseif token.kind ~= "pseudo" then nil
+			elseif token.value == ":empty" then "#children"
+			else states[token.value]
+		observe(node, field)
 	end
 	if token.kind == "class" then
 		return node.classes[token.value] == true
@@ -527,7 +535,7 @@ local function simpleMatches(token: Token, node: Node, scope: Node, observe: Obs
 			local wanted = assert(assert(token.children)[1].children)[1].value
 			local current: Node? = node
 			while current do
-				if observe then observe(current) end
+				if observe then observe(current, "@dir") end
 				local direction = current.attributes.dir
 				if type(direction) == "string" then
 					direction = string.lower(direction)

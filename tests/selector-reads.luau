@@ -1,0 +1,108 @@
+--!optimize 2
+-- Compare a live incremental tree against a full recascade after each mutation.
+local css = game.ReplicatedStorage.RobloxStylingDemo.Css
+local root = require(css.StyleRoot)
+local selectors = require(css.Selectors)
+local function token(kind, value, children)
+	return {kind=kind, value=value, children=children}
+end
+local function branch(...) return token("selector", "", {...}) end
+local function attr(name) return {kind="attribute", attribute=name, value=""} end
+local function pseudo(name, ...) return token("pseudo", ":"..name, {...}) end
+local function comb(value) return token("combinator", value) end
+local nth = pseudo("nth-child")
+nth.nth = {a=0,b=2,of={branch(attr("selected"))}}
+local sheet = {version=1,nodes={},properties={}}
+local function rule(name,...)
+	table.insert(sheet.nodes,{
+		kind="rule", selectors={{text=name,tokens={...},specificity={0,1,0}}},
+		children={{kind="declaration",property="--"..name,value="1",tokens={{kind="number",value="1"}},important=false,validity="valid"}},
+	})
+end
+rule("descendant",pseudo("has",branch(attr("live"))))
+rule("direct",pseudo("has",branch(comb(">"),attr("live"))))
+rule("peer",pseudo("has",branch(comb("+"),attr("selected"))))
+rule("later",pseudo("has",branch(comb("~"),attr("selected"))))
+rule("deep",pseudo("has",branch(comb("+"),attr("selected"),comb(" "),attr("live"))))
+rule("following",attr("live"),comb("~"),token("tag","div"))
+rule("item",attr("selected"),comb("+"),token("tag","div"))
+rule("filtered",nth)
+rule("empty",pseudo("empty"))
+rule("last",pseudo("last-child"))
+rule("first",pseudo("first-of-type"))
+rule("hover",pseudo("hover"))
+rule("inside",pseudo("focus-within"))
+rule("pressed",pseudo("active"))
+rule("nested",pseudo("not",branch(pseudo("is",branch(attr("live")),branch(pseudo("disabled"))))))
+rule("ancestor",attr("selected"),comb(" "),token("class","target"))
+rule("relational",pseudo("has",branch(pseudo("checked"))))
+local function make()
+	local r = root.createRoot(sheet,{})
+	local t = {r=r,nodes={}}
+	function t:add(id,parent)
+		self.nodes[id] = r:add({tag="div",className="target"},self.nodes[parent])
+	end
+	t:add(1)
+	t:add(2,1)
+	t:add(3,1)
+	t:add(4,1)
+	t:add(5,2)
+	return t
+end
+local fast, reference = make(),make()
+local steps, comparisons = 0,0
+local function winners(t,i)
+	return t.r._cascadeResults[t.nodes[i]][""].winners
+end
+local function step(change)
+	steps+=1
+	for _,t in {fast,reference} do change(t.r,t.nodes,t) end
+	reference.r:invalidate()
+	assert(fast.r:flushSync())
+	assert(reference.r:flushSync())
+	for i in fast.nodes do
+		local a,b=winners(fast,i),winners(reference,i)
+		for _,rule in sheet.nodes do
+			local key=rule.children[1].property
+			assert((a[key]~=nil)==(b[key]~=nil),("step %d node %d stale %s"):format(steps,i,key))
+			local expected = selectors.matches(rule.selectors[1].tokens,fast.nodes[i],fast.nodes[1])
+			assert((a[key]~=nil)==expected,("step %d node %d prepared %s"):format(steps,i,key))
+			comparisons+=1
+		end
+	end
+end
+local ok,why=pcall(function()
+	step(function() end)
+	assert(winners(fast,3)["--empty"] and winners(fast,4)["--last"])
+	-- Sibling-order predicates read sibling tags, not their subtrees.
+	local untouched = winners(fast,3)
+	step(function(r,n) r:setAttribute(n[5],"live","") end)
+	assert(winners(fast,3) == untouched, "irrelevant descendant rematched sibling")
+	assert(winners(fast,1)["--descendant"] and not winners(fast,1)["--direct"])
+	step(function(r,n) r:setAttribute(n[2],"selected","") r:setAttribute(n[3],"selected","") end)
+	assert(winners(fast,3)["--filtered"] and winners(fast,2)["--peer"] and winners(fast,5)["--ancestor"])
+	step(function(r,n) r:reorder(n[1],{n[3],n[2],n[4]}) end)
+	local sibling = winners(fast,4)
+	step(function(r,n) r:reparent(n[5],n[4]) end)
+	assert(winners(fast,4) ~= sibling, "child insertion must rematch :empty")
+	local unrelated = winners(fast,4)
+	step(function(r,n,t) t:add(6,3) r:setState(n[6],"checked",true) end)
+	assert(winners(fast,4) == unrelated, "unread sibling child list rematched")
+	assert(winners(fast,1)["--relational"])
+	for _,state in {"hover","active","focus","disabled","checked"} do
+		for _,value in {true,false} do step(function(r,n) r:setState(n[5],state,value) end) end
+	end
+	step(function(r,n) r:remove(n[6]) n[6]=nil end)
+	step(function(r,n) r:setAttribute(n[2],"live","") end)
+	step(function(r,n) r:reparent(n[5],n[1]) end)
+	step(function(r,n) r:setAttribute(n[3],"selected",nil) end)
+	step(function(r,n) r:setAttribute(n[4],"selected","") r:setAttribute(n[2],"selected",nil) end)
+	assert(winners(fast,3)["--later"] and not winners(fast,3)["--peer"])
+	step(function(r,n) r:update(n[3],{text="hello"}) end)
+	step(function(r,n) r:update(n[3],{tag="span",className=""}) end)
+	step(function(r,n) r:remove(n[2]) n[2]=nil end)
+end)
+fast.r:destroy()
+reference.r:destroy()
+assert(ok,why)
+return {steps=steps,comparisons=comparisons}

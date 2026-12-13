@@ -53,6 +53,7 @@ type SelectorChanges = { base: number, fields: { [string]: number } }
 type CascadeResult = {
 	matches: Cascade.Matches?,
 	inputs: { [Node]: number }?,
+	reads: { [Node]: { [string]: boolean } },
 	localInputs: boolean?,
 	localValues: { [string]: boolean | string }?,
 	inlineCandidates: { Types.CascadeCandidate }?,
@@ -856,8 +857,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 									-- Include reads from unsuccessful selectors: a changed
 									-- predicate can make a previously losing rule win.
 									local relevant = false
+									local reads = cached.reads[input]
 									for field, changed in delta.fields do
-										if changed > version and cached.states[field] then relevant = true; break end
+										if changed > version and reads and reads[field] then relevant = true; break end
 									end
 									if relevant then cached = nil; break end
 								end
@@ -896,6 +898,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						local retained = cached and cached.matches
 						local inputs: { [Node]: number } = if retained and cached and cached.inputs
 							then cached.inputs else { [node] = self._selectorVersions[node] }
+						local reads: { [Node]: { [string]: boolean } } = if retained and cached then cached.reads else {}
 						-- This observer only records reads, so conjunctive requirements
 						-- can reject an unrelated node before a relational traversal.
 						local matches = retained or matchRules(
@@ -904,8 +907,17 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							matchCondition,
 							self._diagnose,
 							pseudoElement,
-							function(input: Node)
+							function(input: Node, field: string?, other: string?)
 								inputs[input] = self._selectorVersions[input]
+								if field then
+									local fields = reads[input]
+									if not fields then
+										fields = {}
+										reads[input] = fields
+									end
+									fields[field] = true
+									if other then fields[other] = true end
+								end
 							end,
 							true
 						)
@@ -928,6 +940,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							end
 							entries[target] = {
 								inputs = inputs,
+								reads = reads,
 								localInputs = localInputs,
 								localValues = if localInputs then localValues(node, states) else nil,
 								matches = if inline then matches else nil,
@@ -1235,16 +1248,17 @@ function StyleRoot.invalidate(self: Root, full: boolean?)
 	self:_invalidate(full, false)
 end
 
+local childListChange = { ["#children"] = true }
 local function touch(self: Root, node: Node?, localChange: boolean?, fields: { [string]: boolean }?)
 	if node then
 		local previous = self._selectorVersions[node] or 0
 		self._selectorVersions[node] = previous + 1
-		-- Relations, text and selector anchors invalidate the entire history.
-		-- Only remember names referenced by this sheet, never arbitrary user data.
+		-- A move invalidates the moved node's entire history. Its old and
+		-- new parents only changed their child lists. Ignore unreferenced fields.
 		if fields and not fields["@dir"] then
 			local delta = self._selectorChanges[node] or { base = previous, fields = {} }
 			for field in fields do
-				if self._scopedStates[field] ~= nil then delta.fields[field] = previous + 1 end
+				if field == "#children" or self._scopedStates[field] ~= nil then delta.fields[field] = previous + 1 end
 			end
 			self._selectorChanges[node] = delta
 		else
@@ -1459,7 +1473,7 @@ function StyleRoot.add(self: Root, options: NodeOptions?, parent: Node?): Node
 	self._selectorVersions[node] = 0
 	table.insert(if parent then parent.children else self._roots, node)
 	touch(self, node)
-	touch(self, parent)
+	touch(self, parent, false, childListChange)
 	self:_invalidateInputs()
 	return node
 end
@@ -1588,8 +1602,8 @@ function StyleRoot.reparent(self: Root, node: Node, parent: Node?)
 		ancestor = ancestor.parent
 	end
 	local previous = if node.parent then node.parent.children else self._roots
-	touch(self, node.parent)
-	touch(self, parent)
+	touch(self, node.parent, false, childListChange)
+	touch(self, parent, false, childListChange)
 	touch(self, node)
 	local index = table.find(previous, node)
 	if index then
@@ -1613,7 +1627,7 @@ function StyleRoot.remove(self: Root, node: Node)
 		return
 	end
 	local siblings = if node.parent then node.parent.children else self._roots
-	touch(self, node.parent)
+	touch(self, node.parent, false, childListChange)
 	local index = table.find(siblings, node)
 	if index then
 		table.remove(siblings, index)
@@ -1662,7 +1676,7 @@ function StyleRoot.reorder(self: Root, parent: Node?, children: { Node })
 	for _, child in ordered do
 		table.insert(siblings, child)
 	end
-	touch(self, parent)
+	touch(self, parent, false, childListChange)
 	self:_invalidateInputs()
 end
 
