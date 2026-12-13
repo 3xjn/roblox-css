@@ -429,7 +429,7 @@ function Cascade.matchRules(
 	local selectorIndex = sheet.selectorIndex
 	local indices: { number } = {}
 	if selectorIndex then
-		indices = SelectorIndex.candidates(selectorIndex, node, pseudoElement)
+		indices = SelectorIndex.candidates(selectorIndex, node, pseudoElement, if anchorsFirst then observe else nil)
 	else
 		for index in sheet.rules do
 			table.insert(indices, index)
@@ -471,32 +471,34 @@ function Cascade.matchRules(
 				end
 			end
 		end
-		local prepared = if specificity and rule.candidates then rule.candidates[specificity] else nil
-		if specificity and rule.candidates and not prepared then
+		if not specificity then
+			order += #rule.declarations
+			continue
+		end
+		local prepared = if rule.candidates then rule.candidates[specificity] else nil
+		if rule.candidates and not prepared then
 			prepared = prepareCandidates(rule, specificity, order)
 			rule.candidates[specificity] = prepared
 		end
 		for declarationIndex, declaration in rule.declarations do
 			order += 1
-			if specificity then
-				local candidate: Winner = if prepared
-					then prepared[declarationIndex]
-					else {
-						declaration = declaration,
-						priority = {
-							important = declaration.important,
-							layer = rule.layer,
-							specificity = specificity,
-							order = declaration.cascadeOrder or order,
-						},
-					}
-				local values = candidates[declaration.property]
-				if not values then
-					values = {}
-					candidates[declaration.property] = values
-				end
-				table.insert(values, candidate)
+			local candidate: Winner = if prepared
+				then prepared[declarationIndex]
+				else {
+					declaration = declaration,
+					priority = {
+						important = declaration.important,
+						layer = rule.layer,
+						specificity = specificity,
+						order = declaration.cascadeOrder or order,
+					},
+				}
+			local values = candidates[declaration.property]
+			if not values then
+				values = {}
+				candidates[declaration.property] = values
 			end
+			table.insert(values, candidate)
 		end
 	end
 	return candidates

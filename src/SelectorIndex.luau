@@ -67,6 +67,35 @@ alternatives = function(tokens: { Types.SelectorToken }): { Anchor }?
 	return nil
 end
 
+-- Only mandatory predicates can exclude a rule. A single positive branch
+-- tests the same subject. Negation, siblings and disjunctions stay broad.
+local function structural(tokens: { Types.SelectorToken }): (string?, string?)
+	for i = #tokens, 1, -1 do
+		local token = tokens[i]
+		if token.kind == "combinator" then
+			local relation = token.value:match("^%s*(.-)%s*$")
+			if relation ~= ">" and relation ~= "" then return nil, nil end
+			for j = i - 1, 1, -1 do
+				local previous = tokens[j]
+				if previous.kind == "combinator" then break end
+				if previous.kind == "class" then return relation, previous.value end
+			end
+			break
+		elseif token.kind == "pseudo" then
+			if token.value == ":root" then return "root", nil end
+			local choices = token.children
+			if (token.value == ":is" or token.value == ":where") and choices and #choices == 1 then
+				local branch = choices[1]
+				if branch.kind == "selector" and branch.children then
+					local relation, name = structural(branch.children)
+					if relation then return relation, name end
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
 local function add(buckets: Types.SelectorBuckets, index: number, kind: string?, value: string?)
 	local bucket = buckets.universal
 	if kind and value then
@@ -95,11 +124,18 @@ function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorInde
 			local target = selector.pseudoElement or ""
 			local buckets = result.targets[target]
 			if not buckets then
-				buckets = { universal = {}, ids = {}, classes = {}, tags = {} }
+				buckets = { universal = {}, structural = {}, ids = {}, classes = {}, tags = {} }
 				result.targets[target] = buckets
 			end
 			local kind, value = anchor(selector.tokens)
 			local choices = if kind then nil else alternatives(selector.tokens)
+			if not choices and not kind and #rule.conditions == 0 then
+				local relation, className = structural(selector.tokens)
+				if relation then
+					table.insert(buckets.structural, {index=index,relation=relation,className=className})
+					continue
+				end
+			end
 			if choices then
 				for _, item in choices do
 					add(buckets, index, item.kind, item.value)
@@ -112,7 +148,8 @@ function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorInde
 	return result
 end
 
-function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, target: string?): { number }
+function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, target: string?,
+	observe: ((Types.Node, string?, string?) -> ())?): { number }
 	local buckets = index.targets[target or ""]
 	if not buckets then
 		return {}
@@ -128,6 +165,36 @@ function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, 
 		end
 	end
 	add(buckets.universal)
+	-- Broad dependency analysis and public matching still visit every rule.
+	-- During tracked matching record negative ancestry checks too, so class
+	-- changes or moving a subtree can activate a previously excluded rule.
+	local observed = 0
+	for _, guard in buckets.structural do
+		if seen[guard.index] then continue end
+		local matches = observe == nil
+		if observe then
+			if guard.relation == "root" then
+				matches = node.parent == nil
+			else
+				local parent = node.parent
+				local depth = 0
+				while parent do
+					depth += 1
+					if depth > observed then
+						observe(parent, nil, nil)
+						observed = depth
+					end
+					if parent.classes[guard.className :: string] then matches = true; break end
+					if guard.relation == ">" then break end
+					parent = parent.parent
+				end
+			end
+		end
+		if matches then
+			seen[guard.index] = true
+			table.insert(result, guard.index)
+		end
+	end
 	add(buckets.tags[string.lower(node.tag)])
 	if node.id then
 		add(buckets.ids[node.id])

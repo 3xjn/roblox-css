@@ -182,6 +182,7 @@ export type Registration = {
 }
 export type SelectorBuckets = {
 	universal: { number },
+	structural: { { index: number, relation: string, className: string? } },
 	ids: { [string]: { number } },
 	classes: { [string]: { number } },
 	tags: { [string]: { number } },
