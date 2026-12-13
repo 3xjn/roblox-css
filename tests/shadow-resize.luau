@@ -1,0 +1,62 @@
+--!optimize 2
+-- Studio client. Compare every resized upload to an uncropped, cold raster.
+local shadows = require(game.ReplicatedStorage.RobloxStylingDemo.Css.NativeShadow)
+local parent = Instance.new("Frame")
+local cases, strips, draws, uploads = 0,0,0,0
+local function exercise(spec, height)
+	local view = shadows.create(parent)
+	local raster, upload = view.rasterize, view.upload
+	local expected, fullWidth
+	view.rasterize = function(owner, current, plan, w, h)
+		draws += 1
+		if plan.pw < fullWidth then strips += 1 end
+		return raster(owner,current,plan,w,h)
+	end
+	view.upload = function(image,plan,data)
+		uploads += 1
+		if buffer.tostring(data) ~= expected then
+			for i=0,buffer.len(data)-1 do
+				local a,b = buffer.readu8(data,i),string.byte(expected,i+1)
+				assert(a==b, string.format("pixel %d,%d channel %d got %d expected %d split %d pw %d %s",
+					i//4%plan.pw,i//4//plan.pw,i%4,a,b,plan.slice.center.Max.X,plan.pw,plan.key))
+			end
+		end
+		upload(image,plan,data)
+	end
+	local function check(width)
+		local plan = assert(shadows.prepare(spec,width,height))
+		fullWidth = plan.pw
+		local ref = shadows.create(parent)
+		expected = buffer.tostring(assert(ref.rasterize(ref,spec,plan,width,height)))
+		shadows.destroy(ref)
+		local ok,why = shadows.apply(view,spec,plan,width,height)
+		assert(ok,why)
+		cases += 1
+	end
+	check(47)
+	for i=1,17 do check(47 + 2 * (i/17)^2) end
+	check(77)
+	check(76.999)
+	check(45.3)
+	check(25.8)
+	check(90.35)
+	spec.layers[1].color.r = 0.78
+	check(90.45)
+	spec.border += 0.25
+	check(91.3)
+	height += 0.125
+	check(91.35)
+	check(91.55)
+	shadows.destroy(view)
+end
+local function layer(x,y,blur,spread,inset)
+	return {x=x,y=y,blur=blur,spread=spread,inset=inset,color={r=0.15,g=0.3,b=0.1,alpha=0.47}}
+end
+exercise({border=0,corners={topLeft=8,topRight=8,bottomLeft=8,bottomRight=8},
+	layers={layer(0,1,3,0,false),layer(0,1,2,-1,false)}},30)
+exercise({border=1.25,corners={topLeft=2,topRight=7.7,bottomLeft=4.8,bottomRight=3},
+	layers={layer(-1.25,1.5,1.75,0.8,true),layer(2,-1,3.25,1.5,false)}},18.75)
+exercise({border=2,layers={layer(-3,2,0,-1,false),layer(0,0,0,3,true)}},19)
+parent:Destroy()
+assert(strips > 30 and cases == uploads and draws < cases)
+return {cases=cases,strips=strips,draws=draws,uploads=uploads}

@@ -20,6 +20,8 @@ export type Prepared = {
 	ph: number,
 	key: string,
 	slice: ShadowSlice.Plan?,
+	widthIndependentKey: string?,
+	columnOffset: number?,
 }
 type Workspace = {
 	count: number,
@@ -33,7 +35,7 @@ type RasterLayer = { key: string, indices: { number }, values: { number } }
 type RasterCache = {
 	key: string,
 	outerClip: { number },
-	innerClip: { number },
+	innerClip: { number }?,
 	layers: { [number]: RasterLayer },
 }
 export type View = ShadowTransition.State<Prepared> & {
@@ -218,6 +220,8 @@ function NativeShadow.prepare(spec: Spec, width: number, height: number): (Prepa
 		ph = ph,
 		key = table.concat(key, "|"),
 		slice = slice,
+		widthIndependentKey = if slice then string.format("%.17g:%.17g|", height, spec.border)
+			.. table.concat(key, "|", 2) else nil,
 	},
 		nil
 end
@@ -302,8 +306,11 @@ local function coverage(
 		return result
 	end
 	local edge = 0.5 / scale
-	local firstX = math.max(0, math.ceil((left - edge - p.x) * scale - 0.5))
-	local lastX = math.min(p.pw - 1, math.floor((right + edge - p.x) * scale - 0.5))
+	-- Keep all rounding in the original raster coordinate system, even when
+	-- only evaluating a strip. Shifting p.x can change a boundary by one ulp.
+	local offset = p.columnOffset or 0
+	local firstX = math.max(offset, math.ceil((left - edge - p.x) * scale - 0.5))
+	local lastX = math.min(offset + p.pw - 1, math.floor((right + edge - p.x) * scale - 0.5))
 	local firstY = math.max(0, math.ceil((top - edge - p.y) * scale - 0.5))
 	local lastY = math.min(p.ph - 1, math.floor((bottom + edge - p.y) * scale - 0.5))
 	for y = firstY, lastY do
@@ -313,7 +320,7 @@ local function coverage(
 		local firstCore = math.ceil((math.max(left + leftRadius, left + edge) - p.x) * scale - 0.5)
 		local lastCore = math.floor((math.min(right - rightRadius, right - edge) - p.x) * scale - 0.5)
 		local core = math.clamp(math.min(py - top, bottom - py) * scale + 0.5, 0, 1)
-		local row = y * p.pw + 1
+		local row = y * p.pw + 1 - offset
 		for x = firstX, lastX do
 			-- The row interior has constant coverage. Only the two curved/edge
 			-- regions need the distance calculation (and its square root).
@@ -353,8 +360,11 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 	local spanStarts: { number } = {}
 	local spanEnds: { number } = {}
 	local spanValues: { number } = {}
+	local lastCount = -1
+	local firstActive, lastActive = height, -1
 	for y = 0, height - 1 do
 		local spanCount = 0
+		local same = true
 		local first = 0
 		local previous = 0
 		for x = 0, width do
@@ -362,13 +372,26 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			if value ~= previous then
 				if previous > 0 then
 					spanCount += 1
+					if same and (spanStarts[spanCount] ~= first or spanEnds[spanCount] ~= x - 1
+						or spanValues[spanCount] ~= previous) then same = false end
 					spanStarts[spanCount], spanEnds[spanCount], spanValues[spanCount] = first, x - 1, previous
 				end
 				first = x
 				previous = value
 			end
 		end
-		for x = 0, width - 1 do
+		-- Identical span lists have identical horizontal convolutions. Reuse
+		-- the computed doubles, including every fractional edge sample.
+		local duplicate = same and spanCount == lastCount
+		lastCount = spanCount
+		if spanCount == 0 then continue end
+		firstActive = math.min(firstActive, y)
+		lastActive = y
+		if duplicate then
+			table.move(horizontal, (y-1)*width+1, y*width, y*width+1)
+			continue
+		end
+		for x = math.max(0, spanStarts[1] - radius), math.min(width - 1, spanEnds[spanCount] + radius) do
 			local sum = 0
 			for index = 1, spanCount do
 				local lo = math.max(-radius, spanStarts[index] - x)
@@ -380,13 +403,12 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			horizontal[y * width + x + 1] = sum
 		end
 	end
-	for y = 0, height - 1 do
-		local firstOffset = math.max(-radius, -y)
-		local lastOffset = math.min(radius, height - 1 - y)
+	for y = math.max(0, firstActive-radius), math.min(height-1, lastActive+radius) do
+		local firstOffset = math.max(-radius, firstActive-y)
+		local lastOffset = math.min(radius, lastActive-y)
 		local firstRow = (y + firstOffset) * width + 1
 		for x = 0, width - 1 do
 			if clip[y * width + x + 1] == 0 then
-				result[y * width + x + 1] = 0
 				continue
 			end
 			local sum = 0
@@ -426,15 +448,13 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 	local red, green, blue, alpha = scratch.red, scratch.green, scratch.blue, scratch.alpha
 	local outerR = radii(spec.corners, 0, 0, width, height)
 	local border = spec.border
-	local innerR = radii(spec.corners, border, 0, width - 2 * border, height - 2 * border)
 	local key = string.format("%.17g:%.17g:%.17g:%.17g:%d:%d:%.17g", width, height, p.x, p.y, p.pw, p.ph, border)
-		.. ":"
+		.. ":" .. tostring(p.columnOffset or 0) .. ":"
 		.. table.concat(outerR, ":")
 	local cache = view.cache
 	if not cache or cache.key ~= key then
 		local outerClip = coverage(p, 0, 0, width, height, outerR, true)
-		local innerClip = coverage(p, border, border, width - border, height - border, innerR, false)
-		cache = { key = key, outerClip = outerClip, innerClip = innerClip, layers = {} }
+		cache = { key = key, outerClip = outerClip, innerClip = nil, layers = {} }
 		view.cache = cache
 	end
 	local masks: RasterCache = assert(cache)
@@ -453,7 +473,11 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 		local left, top = inset + layer.x - spread, inset + layer.y - spread
 		local right, bottom = width - inset + layer.x + spread, height - inset + layer.y + spread
 		local shapeR = radii(spec.corners, inset, spread, right - left, bottom - top)
-		local clips = if layer.inset then masks.innerClip else masks.outerClip
+		if layer.inset and not masks.innerClip then
+			local innerR = radii(spec.corners, border, 0, width - 2 * border, height - 2 * border)
+			masks.innerClip = coverage(p, border, border, width - border, height - border, innerR, false)
+		end
+		local clips = if layer.inset then assert(masks.innerClip) else masks.outerClip
 		local maskKey = string.format(
 			"%.17g:%.17g:%.17g:%.17g:%s",
 			layer.x,
@@ -527,6 +551,42 @@ local function release(image: EditableImage?, sharedKey: string?)
 	image:Destroy()
 end
 
+-- A horizontal slice proves that the left edge and center are independent
+-- of the right edge, including the full Gaussian support. Reuse those exact
+-- bytes on width changes. The dirty strip includes a halo for the horizontal
+-- pass, which is discarded when assembling the final upload.
+local function resizePixels(view: View, spec: Spec, p: Prepared, width: number, height: number): (buffer?, string?)
+	local old = view.bounds
+	if not old or not p.slice or not old.slice or not p.widthIndependentKey
+		or p.widthIndependentKey ~= old.widthIndependentKey or old.x ~= p.x or old.y ~= p.y
+		or old.ph ~= p.ph or view.sharedKey ~= old.key then return nil, nil end
+	local cache = if old.pw * old.ph >= 32768 then large else small
+	local previous = cache.recent[old.key]
+	if not previous then return nil, nil end
+	if old.pw == p.pw and old.slice.bodyWidth == p.slice.bodyWidth then
+		return previous, nil
+	end
+	local split = math.min(old.slice.center.Max.X, p.slice.center.Max.X)
+	local halo = 0
+	for _, layer in spec.layers do
+		halo = math.max(halo, math.ceil(layer.blur * scale * 1.5))
+	end
+	local start = split - halo
+	if start <= 0 then return nil, nil end
+	local strip = table.clone(p)
+	strip.columnOffset = start
+	strip.pw -= start
+	local right, failure = view.rasterize(view, spec, strip, width, height)
+	if not right then return nil, failure end
+	local data = buffer.create(p.pw * p.ph * 4)
+	for row = 0, p.ph - 1 do
+		local target = row * p.pw * 4
+		buffer.copy(data, target, previous, row * old.pw * 4, split * 4)
+		buffer.copy(data, target + split * 4, right, (row * strip.pw + halo) * 4, (p.pw - split) * 4)
+	end
+	return data, nil
+end
+
 local function write(
 	view: View,
 	spec: Spec,
@@ -554,7 +614,11 @@ local function write(
 			table.remove(cache.order, assert(table.find(cache.order, p.key)))
 			table.insert(cache.order, p.key)
 		else
-			local pixelsData, failure = view.rasterize(view, spec, p, width, height)
+			local pixelsData, failure
+			if share then pixelsData, failure = resizePixels(view, spec, p, width, height) end
+			if not pixelsData and not failure then
+				pixelsData, failure = view.rasterize(view, spec, p, width, height)
+			end
 			if not pixelsData then return false, failure end
 			data = pixelsData
 		end
