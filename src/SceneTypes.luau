@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -34,6 +35,8 @@ export type GlyphRun = {
 	verticalAlign: ("top" | "center")?,
 }
 export type Box = {
+	-- A formatter-proven, single-property expression for a used coordinate.
+	reactive: { property: string, resolve: (Types.ComputedStyle) -> number? }?,
 	node: Types.Node,
 	owner: Types.Node?,
 	kind: NativeBox.Kind?,

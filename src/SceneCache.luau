@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -229,6 +230,46 @@ local function sameAttributes(before: NodeState, node: Types.Node, inputs: Input
 	return true
 end
 
+-- Evaluate only expressions certified by the formatter. Keep all writes in
+-- a private plan until the usual tree, pseudo and animation guards pass.
+local function patchGeometry(plan: SceneTypes.Plan, boxes: { [SceneTypes.Key]: SceneTypes.Box },
+	node: Types.Node, old: Types.ComputedStyle, style: Types.ComputedStyle, snapshot: SceneTypes.Snapshot): boolean
+	local box = plan.boxes[node]
+	if not box or box.node ~= node or boxes[node] ~= box then return false end
+	local binding = box.reactive
+	if not binding then return false end
+	local tokens = style.properties[binding.property]
+	if not tokens or #tokens ~= 1 or tokens[1].kind ~= "percentage"
+		or not LayoutStyles.sameExcept(old, style, binding.property) then return false end
+	local value = binding.resolve(style)
+	if not value then return false end
+	local nextBox = table.clone(box)
+	if binding.property == "width" then
+		nextBox.width = value
+	elseif binding.property == "left" then
+		nextBox.x = value
+		-- Fixed descendants are stored relative to their render parent but
+		-- remain stationary in the viewport. Deeper trees need normal layout.
+		for key, child in plan.boxes do
+			if child.parent ~= node then continue end
+			local childStyle = snapshot.styles[child.node] or (plan.styles and plan.styles[child.node])
+			local position = childStyle and childStyle.properties.position
+			-- An absolutely positioned leaf moves with its containing block.
+			if child.outOfFlow and position and position[1].value == "absolute"
+				and #child.node.children == 0 and child.node.parent == node then continue end
+			if not child.outOfFlow or not position or position[1].value ~= "fixed"
+				or #child.node.children ~= 0 or boxes[key] ~= child then return false end
+			local copy = table.clone(child)
+			copy.x = child.x - (value - box.x)
+			boxes[key] = copy
+		end
+	else
+		return false
+	end
+	boxes[node] = nextBox
+	return true
+end
+
 local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inputs?): SceneTypes.Plan?
 	if
 		snapshot.layoutRevision ~= previous.layoutRevision
@@ -239,6 +280,7 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		return nil
 	end
 	local nextPseudos = {}
+	local boxes: { [SceneTypes.Key]: SceneTypes.Box }? = nil
 	local unchanged = true
 	for node, before in previous.nodes do
 		if
@@ -252,9 +294,14 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 			or not sameArray(before.children, node.children)
 			or not sameAttributes(before, node, inputs)
 			or not sameMap(before.states, node.states, if inputs then inputs.states else nil)
-			or not sameLayout(previous.styles[node], snapshot.styles[node])
 		then
 			return nil
+		end
+		if not sameLayout(previous.styles[node], snapshot.styles[node]) then
+			boxes = boxes or table.clone(previous.plan.boxes)
+			if not patchGeometry(previous.plan, boxes, node, previous.styles[node], snapshot.styles[node], snapshot) then
+				return nil
+			end
 		end
 		-- Native eligibility also reads disabled state independently of CSS.
 		-- Provider state dependencies were checked above; other interaction-only
@@ -334,6 +381,11 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		return nil
 	end
 	local plan = table.clone(previous.plan)
+	if boxes then
+		plan.boxes = boxes
+		previous.geometry = {}
+		unchanged = false
+	end
 	plan.styles = private
 	local placeholders = placeholderStyles(plan, snapshot)
 	for node, before in previous.placeholders do

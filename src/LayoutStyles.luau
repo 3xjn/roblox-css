@@ -81,7 +81,7 @@ local function presentation(name: string, intrinsic: boolean?): boolean
 	return paint[name] == true or intrinsic == true and (name == "user-select" or name == "-webkit-user-select")
 end
 
-local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic: boolean?): boolean
+local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic: boolean?, except: string?): boolean
 	if a == b then
 		return true
 	end
@@ -99,12 +99,12 @@ local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic:
 		end
 	end
 	for name, tokens in a.properties do
-		if not presentation(name, intrinsic) and not sameTokens(tokens, b.properties[name]) then
+		if name ~= except and not presentation(name, intrinsic) and not sameTokens(tokens, b.properties[name]) then
 			return false
 		end
 	end
 	for name, tokens in b.properties do
-		if not presentation(name, intrinsic) and not sameTokens(tokens, a.properties[name]) then
+		if name ~= except and not presentation(name, intrinsic) and not sameTokens(tokens, a.properties[name]) then
 			return false
 		end
 	end
@@ -132,6 +132,10 @@ local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic:
 		end
 	end
 	return true
+end
+
+function LayoutStyles.sameExcept(a: Types.ComputedStyle, b: Types.ComputedStyle, property: string): boolean
+	return same(a, b, false, property)
 end
 
 -- Preserve SceneCache's existing conservative scene-layout comparison.

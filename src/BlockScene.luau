@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -1586,6 +1587,22 @@ function BlockScene.resolve(
 			return nil, blockFailure
 		end
 		box.height = block.height
+		-- Only the final, unassigned block pass has a definite containing
+		-- width independent of the child's cyclic percentage contribution.
+		local widths = style.properties.width
+		if not assigned and measuredWidth == nil and emptyContent and #node.children == 0
+			and not ratio and not before and not after and not imageContent
+			and widths and #widths == 1 and widths[1].kind == "percentage" then
+			local context: BlockSizing.InlineContext = {
+				width = width, height = height, direction = direction, lengths = units, minContentWidth = 0,
+			}
+			local originalX = inline.marginLeft
+			box.reactive = { property = "width", resolve = function(nextStyle)
+				local size = BlockSizing.resolveInline(nextStyle, metrics, context)
+				if not size or size.marginLeft ~= originalX then return nil end
+				return size.width
+			end }
+		end
 		for index, child in children do
 			child.box.y = flow.positions[index + childFlowOffset]
 			if child.box.baselines then
@@ -2149,6 +2166,19 @@ function BlockScene.resolve(
 			laidOut.box.x, laidOut.box.y =
 				used.x + containingOrigin.x - parentContentX, used.y + containingOrigin.y - parentContentY
 			laidOut.box.offsetX, laidOut.box.offsetY = 0, 0
+			local left = source.properties.left
+			if left and #left == 1 and left[1].kind == "percentage" and emptyFlow
+				and not absoluteContext.replaced and containing and containing == parentBox
+				and not absoluteContext.staticLeft and not absoluteContext.staticRight and not absoluteContext.staticTop then
+				local rect, fixedMetrics = used, metrics
+				local originX = containingOrigin.x
+				laidOut.box.reactive = { property = "left", resolve = function(nextStyle)
+					local nextRect = AbsolutePosition.resolve(nextStyle, fixedMetrics, absoluteContext)
+					if not nextRect or nextRect.width ~= rect.width or nextRect.height ~= rect.height
+						or nextRect.y ~= rect.y then return nil end
+					return nextRect.x + originX - parentContentX
+				end }
+			end
 			local descendants = positioned
 			positioned = {}
 			local reason = resolvePositioned(descendants)
