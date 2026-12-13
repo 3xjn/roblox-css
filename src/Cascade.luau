@@ -429,7 +429,7 @@ function Cascade.matchRules(
 	local selectorIndex = sheet.selectorIndex
 	local indices: { number } = {}
 	if selectorIndex then
-		indices = SelectorIndex.candidates(selectorIndex, node, pseudoElement)
+		indices = SelectorIndex.candidates(selectorIndex, node, pseudoElement, if anchorsFirst then observe else nil)
 	else
 		for index in sheet.rules do
 			table.insert(indices, index)

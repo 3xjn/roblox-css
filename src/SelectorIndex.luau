@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -83,6 +84,40 @@ local function add(buckets: Types.SelectorBuckets, index: number, kind: string?,
 	end
 end
 
+-- An absent attribute or parent class can reject a universal candidate, but
+-- it must remain visible when collecting dependencies for future mutations.
+local function narrow(tokens: { Types.SelectorToken }, buckets: Types.SelectorBuckets): { number }
+	for i = #tokens, 1, -1 do
+		local token = tokens[i]
+		if token.kind == "combinator" then break end
+		local name = token.attribute
+		if token.kind == "attribute" and name and name ~= "class" and name ~= "id" then
+			buckets.attributes[name] = buckets.attributes[name] or {}
+			return buckets.attributes[name]
+		end
+		-- A single positive branch has no alternative that can bypass its
+		-- required parent. Never infer requirements through :not or :has.
+		local branches = token.children
+		if token.kind == "pseudo" and (token.value == ":is" or token.value == ":where")
+			and branches and #branches == 1 and branches[1].kind == "selector" then
+			local nested = narrow(branches[1].children or {}, buckets)
+			if nested ~= buckets.unfiltered then return nested end
+		end
+	end
+	local parent = false
+	for i = #tokens, 1, -1 do
+		local token = tokens[i]
+		if token.kind == "combinator" then
+			if parent or not token.value:match("^%s*>%s*$") then break end
+			parent = true
+		elseif parent and token.kind == "class" then
+			buckets.parentClasses[token.value] = buckets.parentClasses[token.value] or {}
+			return buckets.parentClasses[token.value]
+		end
+	end
+	return buckets.unfiltered
+end
+
 local SelectorIndex = {}
 
 function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorIndex
@@ -95,7 +130,7 @@ function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorInde
 			local target = selector.pseudoElement or ""
 			local buckets = result.targets[target]
 			if not buckets then
-				buckets = { universal = {}, ids = {}, classes = {}, tags = {} }
+				buckets = { universal = {}, unfiltered = {}, attributes = {}, parentClasses = {}, ids = {}, classes = {}, tags = {} }
 				result.targets[target] = buckets
 			end
 			local kind, value = anchor(selector.tokens)
@@ -106,13 +141,18 @@ function SelectorIndex.create(rules: { Types.PreparedRule }): Types.SelectorInde
 				end
 			else
 				add(buckets, index, kind, value)
+				if not kind then
+					-- Keep condition diagnostics even for unmatched selectors.
+					local subset = if #rule.conditions == 0 then narrow(selector.tokens, buckets) else buckets.unfiltered
+					if subset[#subset] ~= index then table.insert(subset, index) end
+				end
 			end
 		end
 	end
 	return result
 end
 
-function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, target: string?): { number }
+function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, target: string?, observe: ((Types.Node) -> ())?): { number }
 	local buckets = index.targets[target or ""]
 	if not buckets then
 		return {}
@@ -127,7 +167,20 @@ function SelectorIndex.candidates(index: Types.SelectorIndex, node: Types.Node, 
 			end
 		end
 	end
-	add(buckets.universal)
+	if observe then
+		add(buckets.unfiltered)
+		observe(node)
+		for name in node.attributes do add(buckets.attributes[name]) end
+		local parent = node.parent
+		if parent and next(buckets.parentClasses) then
+			observe(parent)
+			for name, present in parent.classes do
+				if present then add(buckets.parentClasses[name]) end
+			end
+		end
+	else
+		add(buckets.universal)
+	end
 	add(buckets.tags[string.lower(node.tag)])
 	if node.id then
 		add(buckets.ids[node.id])

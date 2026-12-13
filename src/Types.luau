@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 export type SelectorToken = {
@@ -182,6 +183,9 @@ export type Registration = {
 }
 export type SelectorBuckets = {
 	universal: { number },
+	unfiltered: { number },
+	attributes: { [string]: { number } },
+	parentClasses: { [string]: { number } },
 	ids: { [string]: { number } },
 	classes: { [string]: { number } },
 	tags: { [string]: { number } },
