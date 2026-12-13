@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -790,6 +791,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					while scope.parent do
 						scope = scope.parent
 					end
+					if cached and not pseudoElement and cached.inlineCandidates ~= node.inlineCandidates then
+						cached = nil
+					end
 					if cached and (fullInvalidation or inputInvalidation) then
 						if not cached.inputs or cached.scope ~= scope then
 							cached = nil
@@ -1384,18 +1388,44 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 		options.nativeControl == nil or options.nativeControl == "auto" or options.nativeControl == "button",
 		"Unknown native control"
 	)
-	if
+	local sameStructure =
 		(options.tag == nil or options.tag == node.tag)
 		and (options.nativeControl == nil or options.nativeControl == (node.nativeControl or "auto"))
 		and (options.id == nil or options.id == node.id)
 		and (options.className == nil or options.className == node.className)
 		and (options.text == nil or options.text == node.text)
 		and (options.textAfter == nil or TextSegments.same(options.textAfter, node.textAfter))
-		and (options.attributes == nil or sameInputs(node.attributes, options.attributes))
 		and (options.states == nil or sameInputs(node.states, options.states))
-		and (options.inlineStyle == nil or InlineStyle.equal(node.inlineStyle, options.inlineStyle))
-	then
-		return
+	if sameStructure then
+		local attributes = options.attributes
+		local sameAttributes = attributes == nil or sameInputs(node.attributes, attributes)
+		if sameAttributes and (options.inlineStyle == nil or InlineStyle.equal(node.inlineStyle, options.inlineStyle)) then
+			return
+		end
+		local affectsSelectors = false
+		if not sameAttributes and attributes then
+			for name, value in attributes do
+				if node.attributes[name] ~= value and (name == "dir" or self._scopedStates[StateInvalidation.attributeKey(name)] ~= nil) then
+					affectsSelectors = true
+					break
+				end
+			end
+			for name in node.attributes do
+				if attributes[name] == nil and (name == "dir" or self._scopedStates[StateInvalidation.attributeKey(name)] ~= nil) then
+					affectsSelectors = true
+					break
+				end
+			end
+		end
+		if not affectsSelectors and canScopeInputs(self._options) then
+			-- Inline declarations change the element cascade, but aren't
+			-- selector inputs. Inheritance is checked during the tree walk.
+			if not sameAttributes and attributes then node.attributes = table.clone(attributes) end
+			self:_setInlineStyle(node, options.inlineStyle)
+			dirtyPath(self, node)
+			self:_invalidateInputs()
+			return
+		end
 	end
 	local scoped = onlyScopedStatesChanged(node, options, self._scopedStates, canScopeInputs(self._options))
 	touch(self, node, scoped)
