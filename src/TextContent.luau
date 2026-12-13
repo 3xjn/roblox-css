@@ -10,6 +10,10 @@ function TextContent.isUnicodeForcedBreak(codepoint: number): boolean
 end
 
 function TextContent.hasHardBreak(text: string): boolean
+	if #text == 1 then
+		local byte = string.byte(text)
+		return byte >= 10 and byte <= 13
+	end
 	if text:find("[\r\n\f\v]") then
 		return true
 	end

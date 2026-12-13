@@ -72,13 +72,9 @@ function TextLine.resolve(
 	if not finite(context.width) or context.width < 0 then
 		return nil, "invalid-text-line-width"
 	end
-	local trimmed, trimFailure = LineWhitespace.trimStart(atoms)
-	if not trimmed then
-		return nil, trimFailure
-	end
-	local line, endFailure = LineWhitespace.trimEnd(trimmed)
+	local line, trimFailure = LineWhitespace.trimForRead(atoms)
 	if not line then
-		return nil, endFailure
+		return nil, trimFailure
 	end
 	local pieces: { string } = {}
 	local wrap = false
@@ -110,7 +106,7 @@ function TextLine.resolve(
 		return nil, "mixed-inline-content-provider-required"
 	end
 	local ending = context.ending or "end"
-	local hanging, hangingFailure = LineWhitespace.classifyHanging(line, ending)
+	local hanging, hangingFailure = LineWhitespace.classifyTrimmed(line, ending)
 	if not hanging then
 		return nil, hangingFailure
 	end

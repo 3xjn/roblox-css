@@ -29,19 +29,19 @@ function TextWrap.resolve(
 	local active, candidates = opportunities.active, opportunities.candidates
 	local result: { TextLine.Result } = {}
 	local first, work, copied = 1, 0, 0
+	local candidateSet: { [number]: boolean } = {}
+	for _, last in candidates do candidateSet[last] = true end
+	local allCandidates = table.clone(candidates)
+	for _, last in opportunities.emergency do
+		if not candidateSet[last] then table.insert(allCandidates, last) end
+	end
+	table.sort(allCandidates)
 	while first <= #active do
 		local chosen: TextLine.Result? = nil
 		local chosenEnd: number? = nil
 		local fallback: TextLine.Result? = nil
 		local fallbackEnd: number? = nil
 		local pending = false
-		local candidateSet: { [number]: boolean } = {}
-		for _, last in candidates do candidateSet[last] = true end
-		local allCandidates = table.clone(candidates)
-		for _, last in opportunities.emergency do
-			if not candidateSet[last] then table.insert(allCandidates, last) end
-		end
-		table.sort(allCandidates)
 		local emergencyLine: TextLine.Result? = nil
 		local emergencyEnd: number? = nil
 		for _, last in allCandidates do
@@ -56,10 +56,7 @@ function TextWrap.resolve(
 			if copied > 1000000 then
 				return nil, "text-wrap-atom-work-budget-provider-required"
 			end
-			local slice: { Whitespace.Atom } = {}
-			for index = first, last do
-				table.insert(slice, active[index])
-			end
+			local slice: { Whitespace.Atom } = table.move(active, first, last, 1, {})
 			local lineContext = table.clone(context)
 			lineContext.selectedLine = true
 			lineContext.ending = if last == #active then context.ending or "end" else "soft"
