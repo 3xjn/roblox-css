@@ -75,10 +75,20 @@ local function samePriority(a: Types.Priority?, b: Types.Priority?): boolean
 		and sameArray(a.specificity, b.specificity)
 end
 
+-- Transforms change paint and can establish containing blocks, but do not
+-- change normal-flow measurements. BlockScene resolves positioned descendants
+-- after restoring flow, against current transforms. Keep SceneCache strict.
+local independentOfFlow: { [string]: boolean } = {
+	["user-select"] = true,
+	["-webkit-user-select"] = true,
+	rotate = true,
+	translate = true,
+	scale = true,
+	transform = true,
+}
+
 local function presentation(name: string, intrinsic: boolean?): boolean
-	-- Selection policy cannot affect intrinsic sizes. This does not promise
-	-- that a particular native text-editing backend implements that policy.
-	return paint[name] == true or intrinsic == true and (name == "user-select" or name == "-webkit-user-select")
+	return paint[name] == true or intrinsic == true and independentOfFlow[name] == true
 end
 
 local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic: boolean?, except: string?): boolean
