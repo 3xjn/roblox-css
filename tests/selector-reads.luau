@@ -40,6 +40,30 @@ do
 	r:setAttribute(c,"left","")
 	check({"one","two","one","two"})
 	r:destroy()
+
+	-- A relational selector may change while its guard is inactive. Both
+	-- directions must be visible as soon as the media type changes.
+	local guarded = root.createRoot({version=1,properties={},nodes={
+		choice(token("tag","div"),"base"),
+		{kind="at-rule",name="media",params="print",tokens={},
+			condition={kind="media-type",name="print"},
+			children={choice(pseudo("has",branch(attr("live"))),"active")}},
+	}})
+	local parent = guarded:add({tag="div"})
+	local child = guarded:add({tag="div"},parent)
+	local function expect(media, value)
+		guarded:setEnvironment({mediaType=media,viewportWidth=800,viewportHeight=600})
+		assert(guarded:flushSync())
+		assert(guarded:getComputedStyle(parent).variables["--choice"][1].value == value,"stale guarded :has")
+	end
+	expect("screen","base")
+	guarded:setAttribute(child,"live","")
+	assert(guarded:flushSync())
+	expect("print","active")
+	expect("screen","base")
+	guarded:setAttribute(child,"live",nil)
+	expect("print","base")
+	guarded:destroy()
 end
 local nth = pseudo("nth-child")
 nth.nth = {a=0,b=2,of={branch(attr("selected"))}}

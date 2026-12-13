@@ -55,6 +55,7 @@ type SelectorChanges = { base: number, fields: { [string]: number } }
 type CascadeResult = {
 	environment: Conditions.Environment,
 	conditions: { [Types.Condition]: boolean }?,
+	selection: Cascade.Selection?,
 	viewportTypography: boolean?,
 	matches: Cascade.Matches?,
 	inputs: { [Node]: number }?,
@@ -859,6 +860,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					end
 				end
 				local matchRules = Profiler.wrap(self._options.onProfile, "style.match", Cascade.matchRules)
+				local reselect = Profiler.wrap(self._options.onProfile, "style.reselect", Cascade.reselect)
 				local computeValues = Profiler.wrap(self._options.onProfile, "style.values", Variables.compute)
 				local computeAxes = Profiler.wrap(self._options.onProfile, "style.axes", Variables.compute)
 				local inheritAxes = Profiler.wrap(self._options.onProfile, "style.axes", inheritedAxes)
@@ -923,19 +925,6 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					local cached = if reuseCascades and self._revision == revision
 						then entries and entries[target]
 						else nil
-					if cached and cached.environment ~= self._environment then
-						if cached.viewportTypography ~= false then
-							cached = nil
-						else
-							for condition, before in cached.conditions or {} do
-								if matchCondition(condition, node) ~= before then
-									cached = nil
-									break
-								end
-							end
-							if cached then cached.environment = self._environment end
-						end
-					end
 					local scope = node
 					while scope.parent do
 						scope = scope.parent
@@ -962,6 +951,22 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 									if relevant then cached = nil; break end
 								end
 							end
+						end
+					end
+					local replay: CascadeResult? = nil
+					if cached and cached.environment ~= self._environment then
+						local changed = cached.viewportTypography ~= false
+						for condition, before in cached.conditions or {} do
+							if changed or matchCondition(condition, node) ~= before then
+								changed = true
+								break
+							end
+						end
+						if changed then
+							if cached.selection then replay = cached end
+							cached = nil
+						else
+							cached.environment = self._environment
 						end
 					end
 					local inline = if pseudoElement == nil then node.inlineCandidates else nil
@@ -1001,9 +1006,11 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						winners, rollback, remap = cached.winners, cached.rollback, cached.remap
 					else
 						local retained = cached and cached.matches
-						local inputs: { [Node]: number } = if retained and cached and cached.inputs
-							then cached.inputs else { [node] = self._selectorVersions[node] }
-						local reads: { [Node]: { [string]: boolean } } = if retained and cached then cached.reads else {}
+						local proof = if retained then cached else replay
+						local selection = proof and proof.selection
+						local inputs: { [Node]: number } = if proof and proof.inputs
+							then proof.inputs else { [node] = self._selectorVersions[node] }
+						local reads: { [Node]: { [string]: boolean } } = if proof then proof.reads else {}
 						-- This observer only records reads, so conjunctive requirements
 						-- can reject an unrelated node before a relational traversal.
 						local matches: Cascade.Matches
@@ -1011,7 +1018,11 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						observed = if retained and cached then cached.conditions else nil
 						if retained then
 							matches = retained
+						elseif replay and selection then
+							matches, plan = reselect(self._sheet, selection, node, observeCondition, self._diagnose, self._matchPlans)
 						else
+							local plans = if trackCascades and self._sheet.selectorIndex then self._matchPlans else nil
+							selection = if plans then { indices = {}, groups = {} } else nil
 							matches, plan = matchRules(
 								self._sheet,
 								node,
@@ -1031,8 +1042,10 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 									end
 								end,
 								true,
-								if trackCascades and self._sheet.selectorIndex then self._matchPlans else nil
+								plans,
+								selection
 							)
+							if selection and selection.invalid then selection = nil end
 						end
 						local old = entries and entries[target]
 						if old and not retained and reuseCascades and self._revision == revision
@@ -1046,6 +1059,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							-- observe different branches. Publish the new dependencies.
 							observeInputs(self, node, old.inputs, inputs)
 							old.inputs, old.reads, old.scope, old.parent = inputs, reads, scope, parent
+							old.selection = selection
 							old.environment, old.conditions = self._environment, observed
 							if old.localInputs then old.localValues = localValues(node, old.states) end
 							return old.computed, old.metrics
@@ -1078,6 +1092,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							entries[target] = {
 								environment = self._environment,
 								conditions = observed,
+								selection = selection,
 								inputs = inputs,
 								reads = reads,
 								localInputs = localInputs,

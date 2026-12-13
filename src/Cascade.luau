@@ -431,6 +431,68 @@ local function appendGroup(matches: Matches, group: { Winner })
 	end
 end
 
+-- Keep the selector result separate from its environment guards. Even a
+-- losing selector can have a guard that emits a diagnostic on a later resize.
+export type Selection = { indices: { number }, groups: { [number]: { Winner } }, invalid: boolean? }
+
+local function enabledFor(rule: Types.PreparedRule, node: Types.Node, matchCondition: Types.MatchCondition, diagnose: Types.Diagnose): boolean
+	for _, condition in rule.conditions do
+		local matched = matchCondition(condition, node)
+		if matched == nil then
+			diagnose("unsupported-condition", `@{condition.name} {condition.params}`, nil)
+		end
+		if matched ~= true then
+			return false
+		end
+	end
+	return true
+end
+
+local function finishMatches(candidates: Matches, groups: { { Winner } }?, plans: MatchPlans?): (Matches, MatchPlan?)
+	if plans and groups and #groups > 0 then
+		local key = groups[#groups]
+		local plan = plans[key]
+		if plan and #plan.groups == #groups then
+			local equal = true
+			for i, group in groups do
+				if group ~= plan.groups[i] then
+					equal = false
+					break
+				end
+			end
+			if equal then
+				return plan.matches, plan
+			end
+		end
+		for _, group in groups do
+			appendGroup(candidates, group)
+		end
+		local nextPlan: MatchPlan = { groups = groups, matches = candidates }
+		plans[key] = nextPlan
+		return candidates, nextPlan
+	end
+	return candidates, nil
+end
+
+
+function Cascade.reselect(
+	sheet: Types.PreparedSheet,
+	selection: Selection,
+	node: Types.Node,
+	matchCondition: Types.MatchCondition,
+	diagnose: Types.Diagnose,
+	plans: MatchPlans
+): (Matches, MatchPlan?)
+	local groups: { { Winner } } = {}
+	for _, index in selection.indices do
+		if enabledFor(sheet.rules[index], node, matchCondition, diagnose) then
+			local group = selection.groups[index]
+			if group then table.insert(groups, group) end
+		end
+	end
+	return finishMatches({}, groups, plans)
+end
+
 -- Predicate reordering requires a read-only dependency observer. Direct calls
 -- preserve their existing observation order unless they explicitly opt in.
 function Cascade.matchRules(
@@ -441,7 +503,8 @@ function Cascade.matchRules(
 	pseudoElement: string?,
 	observe: Selectors.Observer?,
 	anchorsFirst: boolean?,
-	plans: MatchPlans?
+	plans: MatchPlans?,
+	selection: Selection?
 ): (Matches, MatchPlan?)
 	local candidates: { [string]: { Winner } } = {}
 	local groups: { { Winner } }? = if plans then {} else nil
@@ -465,19 +528,14 @@ function Cascade.matchRules(
 		if selectorIndex then
 			order = selectorIndex.declarationOffsets[index]
 		end
-		local enabled = true
-		for _, condition in rule.conditions do
-			local matched = matchCondition(condition, node)
-			if matched == nil then
-				diagnose("unsupported-condition", `@{condition.name} {condition.params}`, nil)
-			end
-			if matched ~= true then
-				enabled = false
-				break
-			end
+		local enabled = enabledFor(rule, node, matchCondition, diagnose)
+		if selection and not rule.candidates then
+			selection.invalid = true
+			selection = nil
 		end
+		if selection and #rule.conditions > 0 then table.insert(selection.indices, index) end
 		local specificity: { number }? = nil
-		if enabled then
+		if enabled or selection then
 			for _, selector in rule.selectors do
 				if selector.pseudoElement == pseudoElement and matches(selector.tokens, node, scope, observe) then
 					local current = specificity
@@ -506,6 +564,14 @@ function Cascade.matchRules(
 			rule.candidates[specificity] = prepared
 		end
 		if prepared then
+			if selection then
+				if #rule.conditions == 0 then table.insert(selection.indices, index) end
+				selection.groups[index] = prepared
+			end
+			if not enabled then
+				order += #rule.declarations
+				continue
+			end
 			if groups then
 				table.insert(groups, prepared)
 			else
@@ -537,29 +603,7 @@ function Cascade.matchRules(
 		end
 		appendGroup(candidates, fresh)
 	end
-	if plans and groups and #groups > 0 then
-		local key = groups[#groups]
-		local plan = plans[key]
-		if plan and #plan.groups == #groups then
-			local equal = true
-			for i, group in groups do
-				if group ~= plan.groups[i] then
-					equal = false
-					break
-				end
-			end
-			if equal then
-				return plan.matches, plan
-			end
-		end
-		for _, group in groups do
-			appendGroup(candidates, group)
-		end
-		local nextPlan: MatchPlan = { groups = groups, matches = candidates }
-		plans[key] = nextPlan
-		return candidates, nextPlan
-	end
-	return candidates, nil
+	return finishMatches(candidates, groups, plans)
 end
 
 -- Keep the rule matches immutable across inline changes. Copy only the
