@@ -54,23 +54,26 @@ type SharedRaster = { image: EditableImage, references: number }
 local sharedRasters: { [string]: SharedRaster } = {}
 -- Keep only the bytes of recently uploaded static shadows across unmounts.
 -- Never retain EditableImages, view workspaces or intermediate animation frames.
-local byteLimit = 2 * 1024 * 1024
-local recent: { [string]: buffer } = {}
-local order: { string } = {}
-local bytes = 0
-local function retain(key: string, data: buffer)
+-- A wave of small controls must not evict an expensive blurred surface.
+-- Each independent LRU has half of the 2 MiB pixel budget.
+type Cache = { recent: { [string]: buffer }, order: { string }, bytes: number }
+local small: Cache = {recent = {}, order = {}, bytes = 0}
+local large: Cache = {recent = {}, order = {}, bytes = 0}
+local byteLimit = 1024 * 1024
+local function retain(cache: Cache, key: string, data: buffer)
+	local recent, order = cache.recent, cache.order
 	local size = buffer.len(data)
 	if size > byteLimit or recent[key] then return end
-	while bytes + size > byteLimit or #order >= 32 do
+	while cache.bytes + size > byteLimit or #order >= 32 do
 		local oldest = assert(table.remove(order, 1))
-		bytes -= buffer.len(recent[oldest])
+		cache.bytes -= buffer.len(recent[oldest])
 		recent[oldest] = nil
 	end
 	local copy = buffer.create(size)
 	buffer.copy(copy, 0, data)
 	recent[key] = copy
 	table.insert(order, key)
-	bytes += size
+	cache.bytes += size
 end
 local available: boolean? = nil
 local scale = ShadowSlice.sampleScale
@@ -545,10 +548,11 @@ local function write(
 	local image: EditableImage? = if entry then entry.image else nil
 	local reuse = false
 	if not image then
-		local data = if share then recent[p.key] else nil
+		local cache = if p.pw * p.ph >= 32768 then large else small
+		local data = if share then cache.recent[p.key] else nil
 		if data then
-			table.remove(order, assert(table.find(order, p.key)))
-			table.insert(order, p.key)
+			table.remove(cache.order, assert(table.find(cache.order, p.key)))
+			table.insert(cache.order, p.key)
 		else
 			local pixelsData, failure = view.rasterize(view, spec, p, width, height)
 			if not pixelsData then return false, failure end
@@ -573,7 +577,7 @@ local function write(
 			end
 			return false, tostring(writeFailure)
 		end
-		if share then retain(p.key, data) end
+		if share then retain(cache, p.key, data) end
 	end
 	local target = assert(image)
 	local ok, err = pcall(function()
