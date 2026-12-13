@@ -295,6 +295,12 @@ local function inside(
 	return math.clamp(distance * scale + 0.5, 0, 1)
 end
 
+-- Only reflect exact grid coordinates. Fractional offsets that would
+-- round differently at the opposite corner keep independent samples.
+local function onGrid(value: number): boolean
+	return math.abs(value) < 1048576 and value * 4 % 1 == 0
+end
+
 local function coverage(
 	p: Prepared,
 	left: number,
@@ -302,7 +308,8 @@ local function coverage(
 	right: number,
 	bottom: number,
 	r: { number },
-	inverse: boolean
+	inverse: boolean,
+	mirrors: { [number]: number }?
 ): { number }
 	local result = table.create(p.pw * p.ph, if inverse then 1 else 0)
 	if right <= left or bottom <= top then
@@ -318,9 +325,23 @@ local function coverage(
 	local skipped = p.skippedRows or 0
 	local split = p.skipAfter or p.ph
 	local lastY = math.min(p.ph - 1, math.floor((bottom + edge - p.y) * scale - 0.5) - skipped)
+	local rowSum = (top + bottom - 2 * p.y) * scale - 1
+	local reflect = rowSum % 1 == 0 and r[1] == r[4] and r[2] == r[3]
+		and onGrid(r[1]) and onGrid(r[2]) and onGrid(top) and onGrid(bottom) and onGrid(p.y)
 	local straight = false
 	for y = firstY, lastY do
 		local sourceY = if y > split then y + skipped else y
+		if reflect and sourceY * 2 > rowSum then
+			local other = rowSum - sourceY
+			if other > split + skipped then other -= skipped
+			elseif other > split then other = -1 end
+			if other >= firstY then
+				table.move(result, other * p.pw + 1, (other + 1) * p.pw, y * p.pw + 1)
+				if mirrors then mirrors[y] = other end
+				straight = false
+				continue
+			end
+		end
 		local py = p.y + (sourceY + 0.5) / scale
 		local leftRadius = if py < top + r[1] then r[1] elseif py > bottom - r[4] then r[4] else 0
 		local rightRadius = if py < top + r[2] then r[2] elseif py > bottom - r[3] then r[3] else 0
@@ -348,7 +369,8 @@ local function coverage(
 	return result
 end
 
-local function blur(values: { number }, width: number, height: number, sigma: number, clip: { number }, firstColumn: number): ({ number }, { number })
+local function blur(values: { number }, width: number, height: number, sigma: number, clip: { number },
+	firstColumn: number, mirrors: { [number]: number }): ({ number }, { number })
 	local indices, weights = {}, {}
 	if sigma == 0 then
 		for i, coverageValue in values do
@@ -390,6 +412,15 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 	local runStart = 0
 	local firstActive, lastActive = height, -1
 	for y = 0, height - 1 do
+		-- The horizontal convolution has identical input values. The vertical
+		-- pass still accumulates in source order and applies its own clip.
+		local other = mirrors[y]
+		if other then
+			table.move(horizontal, other*width+1, (other+1)*width, y*width+1)
+			lastActive = y
+			lastCount = -1
+			continue
+		end
 		local spanCount = 0
 		local same = true
 		local first = 0
@@ -595,8 +626,9 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 		if saved and saved.key == maskKey then
 			raster = saved
 		else
-			local mask = coverage(p, left, top, right, bottom, shapeR, layer.inset)
-			local indices, values = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips, p.discardLeft or 0)
+			local mirrors = {}
+			local mask = coverage(p, left, top, right, bottom, shapeR, layer.inset, mirrors)
+			local indices, values = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips, p.discardLeft or 0, mirrors)
 			raster = { key = maskKey, indices = indices, values = values }
 			masks.layers[index] = raster
 		end

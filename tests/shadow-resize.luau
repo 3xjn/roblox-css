@@ -96,10 +96,15 @@ end
 -- A single kernel-height crop cannot reuse any vertical sums. Compare
 -- each center row against the full raster across corners and clip changes.
 local rows = 0
-for _, inset in {false, true, "mixed"} do
+for _, inset in {false, true, "mixed", "symmetric"} do
 	local spec = {border=1.25, corners={topLeft=5,topRight=3,bottomLeft=7,bottomRight=4},
 		layers={layer(0.5,5,2,-0.25,inset == true)}}
-	if inset == "mixed" then
+	if inset == "symmetric" then
+		-- The uncropped raster can reflect its bottom corners. A short
+		-- crop around a bottom row cannot use the distant top samples.
+		spec.corners={topLeft=8,topRight=5,bottomLeft=8,bottomRight=5}
+		table.insert(spec.layers, layer(0,-1,1.5,0,true))
+	elseif inset == "mixed" then
 		-- Unequal support on opposite sides of the shared straight band.
 		table.insert(spec.layers, layer(-0.25,-4.75,1.75,2.125,true))
 		table.insert(spec.layers, layer(1.5,0,0,-2,false))
