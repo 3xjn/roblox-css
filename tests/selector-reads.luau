@@ -10,6 +10,37 @@ local function branch(...) return token("selector", "", {...}) end
 local function attr(name) return {kind="attribute", attribute=name, value=""} end
 local function pseudo(name, ...) return token("pseudo", ":"..name, {...}) end
 local function comb(value) return token("combinator", value) end
+-- Same final rule and match count, different rollback candidates. Warm each
+-- plan on a twin before interleaving changes to the two selector inputs.
+do
+	local function choice(selector, value)
+		return {kind="rule",selectors={{text=value,tokens={selector},specificity={0,1,0}}},
+			children={{kind="declaration",property="--choice",value=value,
+				tokens={token("word",value)},important=false,validity="valid"}}}
+	end
+	local r = root.createRoot({version=1,properties={},nodes={
+		{kind="at-rule",name="layer",params="base",children={
+			choice(attr("left"),"one"),choice(attr("right"),"two")}},
+		choice(token("tag","div"),"revert-layer"),
+	}})
+	local function add(name)
+		return r:add({tag="div",attributes={[name]=""}})
+	end
+	local a, b, c, d = add("left"), add("left"), add("right"), add("right")
+	local function check(expected)
+		assert(r:flushSync())
+		for i,node in {a,b,c,d} do
+			assert(r:getComputedStyle(node).variables["--choice"][1].value == expected[i], "wrong rollback")
+		end
+	end
+	check({"one","one","two","two"})
+	r:setAttribute(b,"left",nil)
+	r:setAttribute(b,"right","")
+	r:setAttribute(c,"right",nil)
+	r:setAttribute(c,"left","")
+	check({"one","two","one","two"})
+	r:destroy()
+end
 local nth = pseudo("nth-child")
 nth.nth = {a=0,b=2,of={branch(attr("selected"))}}
 local sheet = {version=1,nodes={},properties={}}

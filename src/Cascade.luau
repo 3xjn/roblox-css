@@ -10,6 +10,16 @@ local Keyframes = require(script.Parent.Keyframes)
 type Layer = { order: { string }, children: { [string]: Layer } }
 type Winner = Types.CascadeCandidate
 export type Matches = { [string]: { Winner } }
+-- One plan per last matched rule/specificity, bounded by the prepared sheet.
+-- Plans contain no DOM nodes, inherited values or inline declarations.
+export type MatchPlan = {
+	groups: { { Winner } },
+	matches: Matches,
+	winners: { [string]: Types.Declaration }?,
+	rollback: Types.Rollback?,
+	remap: Types.RemapCascade?,
+}
+export type MatchPlans = { [{ Winner }]: MatchPlan }
 -- Root-private selections share immutable prepared candidates. Weak keys let
 -- replaced inline candidates retire without extending their source lifetime.
 -- Omit this cache when callers need independently mutable declarations.
@@ -325,6 +335,11 @@ local function selectValue(
 		if not best then
 			return nil
 		end
+		-- Only non-rollback declarations can have a cached selection.
+		local previous = if selections then selections[best] else nil
+		if previous then
+			return previous
+		end
 		local keyword = rollbackKeyword(best.declaration.tokens)
 		if keyword == "revert" then
 			-- This stylesheet model currently has a single author origin.
@@ -332,10 +347,6 @@ local function selectValue(
 		elseif keyword == "revert-layer" then
 			ceiling = best.priority
 		else
-			local previous = if selections then selections[best] else nil
-			if previous then
-				return previous
-			end
 			local result: Types.Declaration = table.clone(best.declaration)
 			-- Prepared candidates are immutable. Ordinary calls own a fresh
 			-- declaration and priority; an opted-in root retains that snapshot.
@@ -408,6 +419,18 @@ local function prepareCandidates(rule: Types.PreparedRule, specificity: { number
 	return table.freeze(result)
 end
 
+local function appendGroup(matches: Matches, group: { Winner })
+	for _, candidate in group do
+		local property = candidate.declaration.property
+		local values = matches[property]
+		if not values then
+			values = {}
+			matches[property] = values
+		end
+		table.insert(values, candidate)
+	end
+end
+
 -- Predicate reordering requires a read-only dependency observer. Direct calls
 -- preserve their existing observation order unless they explicitly opt in.
 function Cascade.matchRules(
@@ -417,9 +440,11 @@ function Cascade.matchRules(
 	diagnose: Types.Diagnose,
 	pseudoElement: string?,
 	observe: Selectors.Observer?,
-	anchorsFirst: boolean?
-): Matches
+	anchorsFirst: boolean?,
+	plans: MatchPlans?
+): (Matches, MatchPlan?)
 	local candidates: { [string]: { Winner } } = {}
+	local groups: { { Winner } }? = if plans then {} else nil
 	local matches = if anchorsFirst then Selectors.matchesPrepared else Selectors.matches
 	local scope = node
 	while scope.parent do
@@ -480,28 +505,61 @@ function Cascade.matchRules(
 			prepared = prepareCandidates(rule, specificity, order)
 			rule.candidates[specificity] = prepared
 		end
-		for declarationIndex, declaration in rule.declarations do
-			order += 1
-			local candidate: Winner = if prepared
-				then prepared[declarationIndex]
-				else {
-					declaration = declaration,
-					priority = {
-						important = declaration.important,
-						layer = rule.layer,
-						specificity = specificity,
-						order = declaration.cascadeOrder or order,
-					},
-				}
-			local values = candidates[declaration.property]
-			if not values then
-				values = {}
-				candidates[declaration.property] = values
+		if prepared then
+			if groups then
+				table.insert(groups, prepared)
+			else
+				appendGroup(candidates, prepared)
 			end
-			table.insert(values, candidate)
+			order += #rule.declarations
+			continue
 		end
+		-- A manually constructed sheet may lack stable candidate identities.
+		if groups then
+			for _, group in groups do
+				appendGroup(candidates, group)
+			end
+			groups = nil
+		end
+		local fresh: { Winner } = {}
+		for _, declaration in rule.declarations do
+			order += 1
+			local candidate: Winner = {
+				declaration = declaration,
+				priority = {
+					important = declaration.important,
+					layer = rule.layer,
+					specificity = specificity,
+					order = declaration.cascadeOrder or order,
+				},
+			}
+			table.insert(fresh, candidate)
+		end
+		appendGroup(candidates, fresh)
 	end
-	return candidates
+	if plans and groups and #groups > 0 then
+		local key = groups[#groups]
+		local plan = plans[key]
+		if plan and #plan.groups == #groups then
+			local equal = true
+			for i, group in groups do
+				if group ~= plan.groups[i] then
+					equal = false
+					break
+				end
+			end
+			if equal then
+				return plan.matches, plan
+			end
+		end
+		for _, group in groups do
+			appendGroup(candidates, group)
+		end
+		local nextPlan: MatchPlan = { groups = groups, matches = candidates }
+		plans[key] = nextPlan
+		return candidates, nextPlan
+	end
+	return candidates, nil
 end
 
 -- Keep the rule matches immutable across inline changes. Copy only the

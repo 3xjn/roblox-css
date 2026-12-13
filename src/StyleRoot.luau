@@ -101,6 +101,7 @@ end
 -- Prepared candidates carry specificity and layer/order as well as the
 -- declaration. Compare every candidate, including losers used by revert-layer.
 local function sameMatches(before: Cascade.Matches, after: Cascade.Matches): boolean
+	if before == after then return true end
 	for property, candidates in after do
 		local prior = before[property]
 		if not prior or #prior ~= #candidates then return false end
@@ -726,6 +727,7 @@ function StyleRoot.new(sheet: Stylesheet, options: RootOptions?, workQueue: Work
 		_changedStates = {} :: { [string]: boolean },
 		_stateTargets = stateTargets,
 		_cascadeResults = {} :: { [Node]: { [string]: CascadeResult } },
+		_matchPlans = {} :: Cascade.MatchPlans,
 		_selections = setmetatable({}, { __mode = "k" }) :: Cascade.SelectionCache,
 		_selectorVersions = {} :: { [Node]: number },
 		_selectorDependencies = {} :: StateInvalidation.Cache,
@@ -745,6 +747,7 @@ function StyleRoot.new(sheet: Stylesheet, options: RootOptions?, workQueue: Work
 end
 
 function StyleRoot._clearCascades(self: Root)
+	table.clear(self._matchPlans)
 	table.clear(self._cascadeResults)
 	table.clear(self._selectorObservers)
 	table.clear(self._logicalMetadata)
@@ -975,26 +978,33 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						local reads: { [Node]: { [string]: boolean } } = if retained and cached then cached.reads else {}
 						-- This observer only records reads, so conjunctive requirements
 						-- can reject an unrelated node before a relational traversal.
-						local matches = retained or matchRules(
-							self._sheet,
-							node,
-							matchCondition,
-							self._diagnose,
-							pseudoElement,
-							function(input: Node, field: string?, other: string?)
-								inputs[input] = self._selectorVersions[input]
-								if field then
-									local fields = reads[input]
-									if not fields then
-										fields = {}
-										reads[input] = fields
+						local matches: Cascade.Matches
+						local plan: Cascade.MatchPlan? = nil
+						if retained then
+							matches = retained
+						else
+							matches, plan = matchRules(
+								self._sheet,
+								node,
+								matchCondition,
+								self._diagnose,
+								pseudoElement,
+								function(input: Node, field: string?, other: string?)
+									inputs[input] = self._selectorVersions[input]
+									if field then
+										local fields = reads[input]
+										if not fields then
+											fields = {}
+											reads[input] = fields
+										end
+										fields[field] = true
+										if other then fields[other] = true end
 									end
-									fields[field] = true
-									if other then fields[other] = true end
-								end
-							end,
-							true
-						)
+								end,
+								true,
+								if trackCascades and self._sheet.selectorIndex then self._matchPlans else nil
+							)
+						end
 						local old = entries and entries[target]
 						if old and not retained and reuseCascades and self._revision == revision
 							and old.computed and old.matches and old.inlineCandidates == inline
@@ -1009,7 +1019,14 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							if old.localInputs then old.localValues = localValues(node, old.states) end
 							return old.computed, old.metrics
 						end
-						winners, rollback, remap = Cascade.resolve(matches, inline, self._selections)
+						if not inline and plan and plan.winners and plan.rollback and plan.remap then
+							winners, rollback, remap = plan.winners, plan.rollback, plan.remap
+						else
+							winners, rollback, remap = Cascade.resolve(matches, inline, self._selections)
+							if not inline and plan then
+								plan.winners, plan.rollback, plan.remap = winners, rollback, remap
+							end
+						end
 						if trackCascades and self._revision == revision then
 							entries = entries or {}
 							self._cascadeResults[node] = entries
@@ -1933,6 +1950,7 @@ function StyleRoot.destroy(self: Root)
 	table.clear(self._logicalMetadata)
 	table.clear(self._propertyDefaults)
 	table.clear(self._selections)
+	table.clear(self._matchPlans)
 	table.clear(self._selectorVersions)
 	table.clear(self._selectorChanges)
 	table.clear(self._selectorObservers)
@@ -1986,6 +2004,7 @@ export type Root = typeof(setmetatable(
 		_stateTargets: StateInvalidation.Targets,
 		_selectorDependencies: StateInvalidation.Cache,
 		_cascadeResults: { [Node]: { [string]: CascadeResult } },
+		_matchPlans: Cascade.MatchPlans,
 		_selections: Cascade.SelectionCache,
 		_selectorVersions: { [Node]: number },
 		_selectorChanges: { [Node]: SelectorChanges },
