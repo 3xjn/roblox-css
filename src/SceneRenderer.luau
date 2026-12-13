@@ -665,7 +665,7 @@ function SceneRenderer.apply(
 		local bounds = groups[boxKey]
 		if bounds then
 			local nativePaint, failure =
-				NativeBox.prepare(box.geometry, box.paint, Vector2.new(bounds.width, bounds.height))
+				ScenePreparation.rebasePaint(box, Vector2.new(bounds.width, bounds.height), nextBoxCache, true)
 			if not nativePaint then
 				return false, failure
 			end

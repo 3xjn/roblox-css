@@ -96,8 +96,12 @@ export type PaintCache = { [SceneTypes.Box]: PaintEntry }
 type GlyphEntry = { revision: number, inheritedColor: Types.RgbaColor?, glyph: GlyphStyle.Style }
 export type GlyphCache = { [Types.ComputedStyle]: GlyphEntry }
 
+type ReferencePaint = { reference: Vector2, prepared: NativeBox.Prepared }
 type BoxEntry = {
+	carrierPaint: ReferencePaint?,
+	groupPaint: ReferencePaint?,
 	base: Box,
+	imageInput: NativeImage.Data?,
 	paint: PaintEntry?,
 	dependencies: { SceneDependencies.Path }?,
 	disabled: boolean,
@@ -130,10 +134,8 @@ local function samePlacement(a: SceneTypes.Box, b: SceneTypes.Box, allowMove: bo
 		and a.height == b.height
 		and a.offsetX == b.offsetX
 		and a.offsetY == b.offsetY
-		and a.zIndex == b.zIndex
-		and a.paintZIndex == b.paintZIndex
-		and a.image == nil
-		and b.image == nil
+		and (a.zIndex == nil) == (b.zIndex == nil)
+		and (a.paintZIndex == nil) == (b.paintZIndex == nil)
 end
 
 local function sameValue(a: unknown, b: unknown): boolean
@@ -196,6 +198,25 @@ local function samePaintInputs(previous: Box, source: SceneTypes.Box, geometry: 
 		and sameLengths(previous.source.lengths, source.lengths)
 end
 
+-- Image providers may reuse a mutable descriptor across layouts. Retain the
+-- inputs by value, including the natural dimensions used by object-fit.
+local function imageInput(data: NativeImage.Data?): NativeImage.Data?
+	if not data then return nil end
+	return {
+		source = data.source,
+		natural = if data.natural then table.clone(data.natural) else nil,
+		useCurrentColor = data.useCurrentColor,
+	}
+end
+
+local function sameImage(a: NativeImage.Data?, b: NativeImage.Data?): boolean
+	if not a or not b then return a == b end
+	if a.source ~= b.source or a.useCurrentColor ~= b.useCurrentColor then return false end
+	local x, y = a.natural, b.natural
+	if not x or not y then return x == y end
+	return sameValue(x.width, y.width) and sameValue(x.height, y.height) and sameValue(x.ratio, y.ratio)
+end
+
 local function sameData(a: unknown, b: unknown): boolean
 	if sameValue(a, b) then
 		return true
@@ -226,7 +247,7 @@ local function sameSource(a: SceneTypes.Box, b: SceneTypes.Box): boolean
 	end
 	local before, after = a :: { [string]: unknown }, b :: { [string]: unknown }
 	for name, value in before do
-		if name == "x" or name == "y" then continue end
+		if name == "x" or name == "y" or name == "zIndex" or name == "paintZIndex" or name == "image" then continue end
 		local current = after[name]
 		if sameValue(value, current) then
 			continue
@@ -474,7 +495,27 @@ local function effects(
 	return true, nil
 end
 
-local function prepareLists(result: Prepared): (boolean, string?)
+-- Carriers and compositing groups change the reference used for fractional
+-- dimensions. Cache one encoding per role on the certified paint base.
+-- The rotation pass may independently change the clipping policy.
+function ScenePreparation.rebasePaint(
+	box: Box, reference: Vector2, cache: BoxCache?, group: boolean
+): (NativeBox.Prepared?, string?)
+	if box.reference == reference then return box.nativePaint, nil end
+	local entry = if cache then cache.entries[box.source] else nil
+	local previous = if entry then (if group then entry.groupPaint else entry.carrierPaint) else nil
+	if previous and previous.reference == reference and previous.prepared.paint.groupClip == box.paint.groupClip then
+		return previous.prepared, nil
+	end
+	local prepared, reason = NativeBox.prepare(box.geometry, if entry then table.clone(box.paint) else box.paint, reference)
+	if entry and prepared then
+		local value = { reference = reference, prepared = prepared }
+		if group then entry.groupPaint = value else entry.carrierPaint = value end
+	end
+	return prepared, reason
+end
+
+local function prepareLists(result: Prepared, cache: BoxCache?): (boolean, string?)
 	if next(result.lists) == nil then
 		return true, nil
 	end
@@ -529,7 +570,7 @@ local function prepareLists(result: Prepared): (boolean, string?)
 				end
 				-- The painted box is now a child of its own used-size carrier.
 				-- Fractional size encodings must use that reference, not the list.
-				local nativePaint, nativeFailure = NativeBox.prepare(child.geometry, child.paint, reference)
+				local nativePaint, nativeFailure = ScenePreparation.rebasePaint(child, reference, cache, false)
 				if not nativePaint then
 					return false, nativeFailure
 				end
@@ -750,6 +791,9 @@ function ScenePreparation.prepare(
 			assert(controls)[box.node] = true
 		end
 		local parentHidden = box.parent ~= nil and result.boxes[box.parent].hiddenNativeAncestor
+		if not zIndex(box.zIndex) or not zIndex(box.paintZIndex) then
+			return "invalid-native-stacking-rank"
+		end
 		local origin = if nextCache then FormattingFragments.origin(box) else nil
 		local cachedBox = if previousCache and previousCache.token == sourceToken
 			then previousCache.entries[box]
@@ -778,6 +822,7 @@ function ScenePreparation.prepare(
 		end
 		if
 			cachedBox
+			and sameImage(cachedBox.imageInput, box.image)
 			and (cachedBox.base.transformTransition ~= nil) == (snapshot.transformTransitions ~= nil and snapshot.transformTransitions[box.node] ~= nil)
 			and cachedBox.base.reference == reference
 			and cachedBox.parentHidden == parentHidden
@@ -815,19 +860,32 @@ function ScenePreparation.prepare(
 			end
 			if unchanged then
 				local prepared = copyBox(cachedBox.base)
-				-- Translation and reference size were checked separately. Only
-				-- the formatted origin may differ from the cached paint base.
-				if prepared.source.x ~= box.x or prepared.source.y ~= box.y then
+				local movedOrigin = prepared.source.x ~= box.x or prepared.source.y ~= box.y
+				local ranked = prepared.source.zIndex ~= box.zIndex or prepared.source.paintZIndex ~= box.paintZIndex
+				if movedOrigin then
 					local position, failure = NativeDimensions.pair(
 						box.x + prepared.offsetX, box.y + prepared.offsetY, reference)
 					if not position then return failure end
 					prepared.position = position
+				end
+				if ranked and prepared.source.zIndex ~= box.zIndex and box.runs then
+					prepared.runs = table.clone(prepared.runs)
+					for i, run in box.runs do
+						if not run.zIndex then
+							local updated = table.clone(prepared.runs[i])
+							updated.zIndex = box.zIndex or 1
+							prepared.runs[i] = updated
+						end
+					end
+				end
+				if movedOrigin or ranked then
 					-- The renderer treats identical bases as proof that the
 					-- native frame needs no writes. Publish a new placement
 					-- identity without mutating the last successful commit.
 					local moved = table.clone(cachedBox)
 					moved.base = table.clone(cachedBox.base)
-					moved.base.position = position
+					moved.base.position = prepared.position
+					moved.base.runs = prepared.runs
 					moved.base.source = box
 					cachedBox = moved
 				end
@@ -863,9 +921,6 @@ function ScenePreparation.prepare(
 		end
 		if not finite(box.width) or not finite(box.height) or box.width < 0 or box.height < 0 then
 			return "invalid-scene-box-size"
-		end
-		if not zIndex(box.zIndex) or not zIndex(box.paintZIndex) then
-			return "invalid-native-stacking-rank"
 		end
 		local kind: NativeBox.Kind = box.kind or "box"
 		if kind ~= "box" and kind ~= "button" and kind ~= "text-input" and kind ~= "image" then
@@ -1266,6 +1321,7 @@ function ScenePreparation.prepare(
 			local dependencies = styleDependencies(box, readDependencies)
 			local entry: BoxEntry = {
 				base = prepared,
+				imageInput = imageInput(box.image),
 				paint = if paintCache then paintCache[box] else nil,
 				dependencies = dependencies,
 				disabled = box.node.states.disabled == true,
@@ -1330,7 +1386,7 @@ function ScenePreparation.prepare(
 			end
 		end
 	end
-	local listsReady, listFailure = prepareLists(result)
+	local listsReady, listFailure = prepareLists(result, nextCache)
 	if not listsReady then
 		return nil, listFailure, nil
 	end

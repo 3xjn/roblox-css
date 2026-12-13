@@ -64,6 +64,61 @@ local ok, failure = pcall(function()
 	assert(check(Color3.new(1,0,0))==first,"Background edit invalidated descendant")
 	host:setInlineStyle(parent,inline("#0000ff","#000000"))
 	assert(check(Color3.new(0,0,1))~=first,"Foreground edit reused stale paint")
+	local prepare = require(css.ScenePreparation)
+	local snapshot = {
+		roots={parent}, viewport=Vector2.new(300,120), layoutRevision=1,
+		styles={[parent]=host:getComputedStyle(parent)},
+	}
+	local function format(box, previous)
+		return prepare.prepare({boxes={[parent]=box}}, snapshot, host._renderer._fonts,
+			nil, nil, nil, nil, previous, {})
+	end
+	local box = table.clone(host._renderer._boxCache.keys[parent].base.source)
+	box.zIndex = 2
+	box.runs = {
+		{text="a",x=0,y=0,width=8,height=16},
+		{text="b",x=8,y=0,width=8,height=16,zIndex=4},
+	}
+	local result, why, previous = format(box)
+	assert(result, why)
+	local nextBox = table.clone(box)
+	nextBox.zIndex = 9
+	local changed, problem, cache = format(nextBox,previous)
+	assert(changed,problem)
+	local current = changed.boxes[parent]
+	assert(previous.keys[parent].base ~= cache.keys[parent].base)
+	assert(result.boxes[parent].runs[1].zIndex == 2 and current.runs[1].zIndex == 9)
+	assert(current.runs[2].zIndex == 4 and current.nativePaint == result.boxes[parent].nativePaint)
+	local invalid = table.clone(nextBox)
+	invalid.zIndex = 1.5
+	local rejected, reason = format(invalid,cache)
+	assert(not rejected and reason == "invalid-native-stacking-rank")
+	local ref = Vector2.new(80,32)
+	local carrier = assert(prepare.rebasePaint(current,ref,cache,false))
+	assert(prepare.rebasePaint(current,ref,cache,false)==carrier)
+	assert(prepare.rebasePaint(current,ref+Vector2.one,cache,false)~=carrier)
+	local group = assert(prepare.rebasePaint(current,ref,cache,true))
+	assert(prepare.rebasePaint(current,ref,cache,true)==group)
+	current.paint.groupClip = true
+	assert(prepare.rebasePaint(current,ref,cache,true)~=group)
+
+	local image = table.clone(box)
+	image.kind, image.runs = "image", nil
+	image.image = {source="rbxasset://textures/whiteCircle.png", natural={width=10,height=10}}
+	local initialImage, failureImage, firstCache = format(image)
+	assert(initialImage,failureImage)
+	local same, _, secondCache = format(table.clone(image),firstCache)
+	assert(same and firstCache.keys[parent].base == secondCache.keys[parent].base)
+	image.image.natural.width = 20
+	local resized, _, resizedCache = format(table.clone(image),secondCache)
+	assert(resized and resizedCache.keys[parent].base ~= secondCache.keys[parent].base)
+	image.image.source = "rbxasset://textures/blackBkg_round.png"
+	local updated, _, updatedCache = format(table.clone(image),resizedCache)
+	assert(updated and updatedCache.keys[parent].base ~= resizedCache.keys[parent].base)
+	assert(updated.boxes[parent].image.source == image.image.source)
+	image.image.useCurrentColor = true
+	local tinted, _, tintedCache = format(table.clone(image),updatedCache)
+	assert(tinted and tintedCache.keys[parent].base ~= updatedCache.keys[parent].base)
 end)
 host:destroy()
 gui:Destroy()
