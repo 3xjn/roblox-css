@@ -5,6 +5,7 @@ local Types = require(script.Parent.Types)
 local TextSegments = require(script.Parent.TextSegments)
 local Cascade = require(script.Parent.Cascade)
 local SceneDependencies = require(script.Parent.SceneDependencies)
+local LayoutStyles = require(script.Parent.LayoutStyles)
 local Variables = require(script.Parent.Variables)
 local Conditions = require(script.Parent.Conditions)
 local Keyframes = require(script.Parent.Keyframes)
@@ -312,7 +313,7 @@ local function percentageTargets(entry: CascadeResult): { [number]: string }
 	local targets: { [number]: string } = {}
 	local physical, computed, inline = entry.physical, entry.computed, entry.inlineCandidates
 	if not physical or not computed or not inline then return targets end
-	for _, name in { "width", "height", "left", "right", "top", "bottom" } do
+	for _, name in LayoutStyles.percentageFields do
 		local winner = physical[name]
 		local priority = winner and winner.priority
 		if not priority or not priority.inline then continue end
@@ -355,12 +356,19 @@ local function projectPercentages(entry: CascadeResult, after: { Types.CascadeCa
 		end
 		result.properties[name] = b.tokens
 	end
-	if result and insetOnly then SceneDependencies.insetProjection(result, old) end
+	if result then
+		LayoutStyles.recordProjection(result, old)
+		if insetOnly then SceneDependencies.insetProjection(result, old) end
+	end
 	return result or old
 end
 
 local function sameStyle(a: ComputedStyle?, b: ComputedStyle): boolean
 	if a == b then return true end
+	if a then
+		local projected = LayoutStyles.sameProjection(a, b, nil, nil)
+		if projected ~= nil then return projected end
+	end
 	return a ~= nil
 		and sameMap(a.properties, b.properties)
 		and sameMap(a.variables, b.variables)
@@ -456,6 +464,13 @@ local function sameParentInputs(
 	local reads = cached.parentReads
 	if not previous or not parent or not reads then
 		return false
+	end
+	-- This proof preserves the variable map, property presence, typography
+	-- and axes. Explicit inheritance may resolve a logical name through a
+	-- physical slot, so keep its ordinary lookup comparison below.
+	if not next(reads.lookups) then
+		local projected = LayoutStyles.sameProjection(previous, parent, nil, reads.properties)
+		if projected ~= nil then return projected end
 	end
 	if not sameParentVariables(previous, parent, reads.variables, registrations) then
 		return false

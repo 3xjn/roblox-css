@@ -52,6 +52,30 @@ end
 
 LayoutStyles.sameTokens = sameTokens
 
+-- A projected snapshot differs from its immutable cascade result only in
+-- these existing physical slots. Never chain snapshots across updates.
+local percentageBases: { [Types.ComputedStyle]: Types.ComputedStyle } = setmetatable({}, { __mode = "k" }) :: any
+local percentageFields = table.freeze({ "width", "height", "left", "right", "top", "bottom" })
+LayoutStyles.percentageFields = percentageFields
+
+function LayoutStyles.recordProjection(style: Types.ComputedStyle, base: Types.ComputedStyle)
+	percentageBases[style] = percentageBases[base] or base
+end
+
+-- nil means the snapshots have no common proof. A removed override can
+-- restore a base token, so check both sides even for a one-slot update.
+function LayoutStyles.sameProjection(
+	a: Types.ComputedStyle, b: Types.ComputedStyle, except: string?, reads: { [string]: boolean }?
+): boolean?
+	if (percentageBases[a] or a) ~= (percentageBases[b] or b) then return nil end
+	for _, name in percentageFields do
+		if name ~= except and (not reads or reads[name]) and not sameTokens(a.properties[name], b.properties[name]) then
+			return false
+		end
+	end
+	return true
+end
+
 local function sameArray(a: { number }, b: { number }): boolean
 	if #a ~= #b then
 		return false
@@ -101,6 +125,8 @@ local function same(a: Types.ComputedStyle?, b: Types.ComputedStyle?, intrinsic:
 	if not a or not b then
 		return false
 	end
+	local projected = LayoutStyles.sameProjection(a, b, except, nil)
+	if projected ~= nil then return projected end
 	for name, reason in a.unresolved do
 		if b.unresolved[name] ~= reason then
 			return false

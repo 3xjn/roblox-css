@@ -14,6 +14,40 @@ end
 local react = css.Parent.CssReact
 local normalize = require(react.Html).normalizeStyle
 local toInline = require(react.StyleObjects).toInline
+do
+	local layout = require(css.LayoutStyles)
+	local root = require(css.StyleRoot).createRoot({version=1,nodes={},properties={}}, {})
+	local parent = root:add({tag="div"})
+	local child = root:add({tag="span",inlineStyle=toInline(normalize({width="inherit",left="inherit"}))},parent)
+	local sibling = root:add({tag="span"},parent)
+	local function change(width,left,color)
+		root:update(parent,{inlineStyle=toInline(normalize({width=width,left=left,color=color or "#ff0000"}))})
+		assert(root:flushSync())
+		local current = root:getComputedStyle(parent)
+		local inherited = root:getComputedStyle(child)
+		for _,field in {"width","left"} do
+			assert(layout.sameTokens(inherited.properties[field],current.properties[field]),"stale "..field)
+		end
+		return current,root:getComputedStyle(sibling)
+	end
+	local initial, untouched = change("20%","10%")
+	local wider, stable = change("30%","10%")
+	assert(layout.sameProjection(initial,wider,nil,nil)==false)
+	assert(layout.sameProjection(initial,wider,"width",nil)==true)
+	assert(layout.sameProjection(initial,wider,nil,{left=true})==true)
+	assert(layout.sameProjection(initial,wider,nil,{width=true})==false)
+	assert(stable==untouched)
+	local shifted = change("20%","35%")
+	assert(not layout.sameExcept(wider,shifted,"left") and not layout.sameExcept(wider,shifted,"width"))
+	assert(layout.sameExcept(initial,shifted,"left"))
+	local original = change("20%","10%")
+	assert(layout.same(initial,original))
+	local fresh, recolored = change("40%","10%","#0000ff")
+	assert(layout.sameProjection(original,fresh,nil,nil)==nil and recolored~=untouched)
+	local pixels = change("70px","10%","#0000ff")
+	assert(layout.sameProjection(fresh,pixels,nil,nil)==nil)
+	root:destroy()
+end
 local root = Instance.new("ScreenGui")
 root.Parent = game.Players.LocalPlayer.PlayerGui
 local function make()
