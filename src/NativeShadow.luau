@@ -516,15 +516,15 @@ end
 
 local function pixels(view: View, spec: Spec, p: Prepared, width: number, height: number): (buffer?, string?)
 	width = if p.slice then p.slice.bodyWidth else width
-	local black, visible = true, false
+	local black, visible = true, 0
 	for _, layer in spec.layers do
 		local c = layer.color
 		if c.alpha ~= 0 then
-			visible = true
+			visible += 1
 			if c.r ~= 0 or c.g ~= 0 or c.b ~= 0 then black = false end
 		end
 	end
-	if not visible then return buffer.create(p.pw * p.ph * 4), nil end
+	if visible == 0 then return buffer.create(p.pw * p.ph * 4), nil end
 	p = compactRows(spec, p, height)
 	local count = p.pw * p.ph
 	local run = view.running
@@ -533,12 +533,15 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 		buffer.fill(workspace.data, 0, 0)
 	end
 	if not workspace or workspace.count ~= count then
+		-- A running transition can gain layers or color on the next frame.
+		local composite = run ~= nil or visible > 1
+		local channels = if composite and (run or not black) then count else 0
 		workspace = {
 			count = count,
-			red = table.create(if black and not run then 0 else count, 0),
-			green = table.create(if black and not run then 0 else count, 0),
-			blue = table.create(if black and not run then 0 else count, 0),
-			alpha = table.create(count, 0),
+			red = table.create(channels, 0),
+			green = table.create(channels, 0),
+			blue = table.create(channels, 0),
+			alpha = table.create(if composite then count else 0, 0),
 			data = buffer.create(count * 4),
 		}
 		if run then
@@ -600,6 +603,26 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 
 		-- Geometry owns this sparse coverage. Color-only animation updates
 		-- composite the affected samples without scanning transparent interiors.
+		if visible == 1 then
+			-- A single layer has no destination contribution. Preserve the
+			-- multiply/divide rounding for fractional RGB and tiny coverage.
+			local data = scratch.data
+			local opacity = 1 - color.transparency
+			local r, g, b = color.value.R, color.value.G, color.value.B
+			for sampleIndex, offset in raster.indices do
+				local a = raster.values[sampleIndex] * opacity
+				if a > 0 then
+					local start = (offset - 1) * 4
+					if not black then
+						buffer.writeu8(data, start, math.round(math.clamp(r * a / a, 0, 1) * 255))
+						buffer.writeu8(data, start + 1, math.round(math.clamp(g * a / a, 0, 1) * 255))
+						buffer.writeu8(data, start + 2, math.round(math.clamp(b * a / a, 0, 1) * 255))
+					end
+					buffer.writeu8(data, start + 3, math.round(math.clamp(a, 0, 1) * 255))
+				end
+			end
+			return expandRows(p, data), nil
+		end
 		if black then
 			for sampleIndex, offset in raster.indices do
 				local a = raster.values[sampleIndex] * (1 - color.transparency)
