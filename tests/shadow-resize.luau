@@ -57,6 +57,30 @@ exercise({border=0,corners={topLeft=8,topRight=8,bottomLeft=8,bottomRight=8},
 exercise({border=1.25,corners={topLeft=2,topRight=7.7,bottomLeft=4.8,bottomRight=3},
 	layers={layer(-1.25,1.5,1.75,0.8,true),layer(2,-1,3.25,1.5,false)}},18.75)
 exercise({border=2,layers={layer(-3,2,0,-1,false),layer(0,0,0,3,true)}},19)
+-- Exercise the same retained workspace as an animation, including a
+-- transparent frame between color changes. RGB never affects coverage.
+do
+	local view=shadows.create(parent)
+	view.running={}
+	local spec={border=0,corners={topLeft=8,topRight=8,bottomLeft=8,bottomRight=8},
+		layers={layer(0,1,3,0,false),layer(0,1,2,-1,false)}}
+	-- Transition samples share the endpoint canvas even at zero opacity.
+	local plan=assert(shadows.prepare(spec,52.0625,30))
+	local function paint(red,alpha)
+		for _,item in spec.layers do item.color={r=red,g=0,b=0,alpha=alpha} end
+		return buffer.tostring(assert(view.rasterize(view,spec,plan,52.0625,30)))
+	end
+	local colored=paint(1,0.47)
+	local black=paint(0,0.47)
+	assert(colored~=black)
+	for i=1,#colored,4 do
+		assert(black:sub(i,i+2)=="\0\0\0" and black:byte(i+3)==colored:byte(i+3))
+	end
+	assert(paint(0,0)==string.rep("\0",#colored),"nonzero transparent frame")
+	assert(paint(1,0.47)==colored and paint(0,0.47)==black,"stale workspace channels")
+	view.running=nil
+	shadows.destroy(view)
+end
 parent:Destroy()
 assert(strips > 30 and cases == uploads and draws < cases)
 return {cases=cases,strips=strips,draws=draws,uploads=uploads}

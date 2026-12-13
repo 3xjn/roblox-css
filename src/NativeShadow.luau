@@ -22,6 +22,7 @@ export type Prepared = {
 	slice: ShadowSlice.Plan?,
 	widthIndependentKey: string?,
 	columnOffset: number?,
+	discardLeft: number?,
 }
 type Workspace = {
 	count: number,
@@ -313,10 +314,19 @@ local function coverage(
 	local lastX = math.min(offset + p.pw - 1, math.floor((right + edge - p.x) * scale - 0.5))
 	local firstY = math.max(0, math.ceil((top - edge - p.y) * scale - 0.5))
 	local lastY = math.min(p.ph - 1, math.floor((bottom + edge - p.y) * scale - 0.5))
+	local straight = false
 	for y = firstY, lastY do
 		local py = p.y + (y + 0.5) / scale
 		local leftRadius = if py < top + r[1] then r[1] elseif py > bottom - r[4] then r[4] else 0
 		local rightRadius = if py < top + r[2] then r[2] elseif py > bottom - r[3] then r[3] else 0
+		-- Between the corners a fully covered row depends on x alone.
+		-- Fractional top and bottom rows must still evaluate their distances.
+		local uniform = leftRadius == 0 and rightRadius == 0 and py - top >= edge and bottom - py >= edge
+		if straight and uniform then
+			table.move(result, (y - 1) * p.pw + 1, y * p.pw, y * p.pw + 1)
+			continue
+		end
+		straight = uniform
 		local firstCore = math.ceil((math.max(left + leftRadius, left + edge) - p.x) * scale - 0.5)
 		local lastCore = math.floor((math.min(right - rightRadius, right - edge) - p.x) * scale - 0.5)
 		local core = math.clamp(math.min(py - top, bottom - py) * scale + 0.5, 0, 1)
@@ -333,9 +343,17 @@ local function coverage(
 	return result
 end
 
-local function blur(values: { number }, width: number, height: number, sigma: number, clip: { number }): { number }
+local function blur(values: { number }, width: number, height: number, sigma: number, clip: { number }, firstColumn: number): ({ number }, { number })
+	local indices, weights = {}, {}
 	if sigma == 0 then
-		return values
+		for i, coverageValue in values do
+			local value = coverageValue * clip[i]
+			if value > 0 then
+				table.insert(indices, i)
+				table.insert(weights, value)
+			end
+		end
+		return indices, weights
 	end
 	local radius = math.ceil(sigma * 3)
 	local kernel, total = {}, 0
@@ -351,9 +369,9 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 	for index, weight in kernel do
 		prefix[index] = prefix[index - 1] + weight
 	end
-	-- Both passes write the complete raster. Reserve their dense arrays once
-	-- instead of growing them as each pixel is appended.
-	local horizontal, result = table.create(width * height, 0), table.create(width * height, 0)
+	-- Only horizontal samples are read again. Clip the vertical pass directly
+	-- into the sparse layer, retaining the original kernel summation order.
+	local horizontal = table.create(width * height, 0)
 	-- Rounded-rectangle rows have constant spans and fractional edge coverage.
 	-- Sum its contiguous spans through the Gaussian CDF instead of convolving
 	-- the same interior pixel once per kernel tap.
@@ -391,7 +409,7 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 			table.move(horizontal, (y-1)*width+1, y*width, y*width+1)
 			continue
 		end
-		for x = math.max(0, spanStarts[1] - radius), math.min(width - 1, spanEnds[spanCount] + radius) do
+		for x = math.max(firstColumn, spanStarts[1] - radius), math.min(width - 1, spanEnds[spanCount] + radius) do
 			local sum = 0
 			for index = 1, spanCount do
 				local lo = math.max(-radius, spanStarts[index] - x)
@@ -407,8 +425,10 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 		local firstOffset = math.max(-radius, firstActive-y)
 		local lastOffset = math.min(radius, lastActive-y)
 		local firstRow = (y + firstOffset) * width + 1
-		for x = 0, width - 1 do
-			if clip[y * width + x + 1] == 0 then
+		for x = firstColumn, width - 1 do
+			local i = y * width + x + 1
+			local opacity = clip[i]
+			if opacity == 0 then
 				continue
 			end
 			local sum = 0
@@ -417,15 +437,28 @@ local function blur(values: { number }, width: number, height: number, sigma: nu
 				sum += horizontal[sample] * kernel[kernelIndex]
 				sample += width
 			end
-			result[y * width + x + 1] = sum
+			local value = math.clamp(sum, 0, 1) * opacity
+			if value > 0 then
+				table.insert(indices, i)
+				table.insert(weights, value)
+			end
 		end
 	end
-	return result
+	return indices, weights
 end
 
 local function pixels(view: View, spec: Spec, p: Prepared, width: number, height: number): (buffer?, string?)
 	width = if p.slice then p.slice.bodyWidth else width
 	local count = p.pw * p.ph
+	local black, visible = true, false
+	for _, layer in spec.layers do
+		local c = layer.color
+		if c.alpha ~= 0 then
+			visible = true
+			if c.r ~= 0 or c.g ~= 0 or c.b ~= 0 then black = false end
+		end
+	end
+	if not visible then return buffer.create(count * 4), nil end
 	local run = view.running
 	local workspace = if run then view.workspace else nil
 	if workspace and workspace.count == count then
@@ -434,9 +467,9 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 	if not workspace or workspace.count ~= count then
 		workspace = {
 			count = count,
-			red = table.create(count, 0),
-			green = table.create(count, 0),
-			blue = table.create(count, 0),
+			red = table.create(if black and not run then 0 else count, 0),
+			green = table.create(if black and not run then 0 else count, 0),
+			blue = table.create(if black and not run then 0 else count, 0),
 			alpha = table.create(count, 0),
 			data = buffer.create(count * 4),
 		}
@@ -449,7 +482,7 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 	local outerR = radii(spec.corners, 0, 0, width, height)
 	local border = spec.border
 	local key = string.format("%.17g:%.17g:%.17g:%.17g:%d:%d:%.17g", width, height, p.x, p.y, p.pw, p.ph, border)
-		.. ":" .. tostring(p.columnOffset or 0) .. ":"
+		.. ":" .. tostring(p.columnOffset or 0) .. ":" .. tostring(p.discardLeft or 0) .. ":"
 		.. table.concat(outerR, ":")
 	local cache = view.cache
 	if not cache or cache.key ~= key then
@@ -492,21 +525,20 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 			raster = saved
 		else
 			local mask = coverage(p, left, top, right, bottom, shapeR, layer.inset)
-			mask = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips)
-			local indices, values = {}, {}
-			for offset = 1, count do
-				local value = math.clamp(mask[offset], 0, 1) * clips[offset]
-				if value > 0 then
-					table.insert(indices, offset)
-					table.insert(values, value)
-				end
-			end
+			local indices, values = blur(mask, p.pw, p.ph, layer.blur * scale / 2, clips, p.discardLeft or 0)
 			raster = { key = maskKey, indices = indices, values = values }
 			masks.layers[index] = raster
 		end
 
 		-- Geometry owns this sparse coverage. Color-only animation updates
 		-- composite the affected samples without scanning transparent interiors.
+		if black then
+			for sampleIndex, offset in raster.indices do
+				local a = raster.values[sampleIndex] * (1 - color.transparency)
+				alpha[offset] = a + alpha[offset] * (1 - a)
+			end
+			continue
+		end
 		for sampleIndex, offset in raster.indices do
 			local a = raster.values[sampleIndex] * (1 - color.transparency)
 			red[offset] = color.value.R * a + red[offset] * (1 - a)
@@ -516,6 +548,17 @@ local function pixels(view: View, spec: Spec, p: Prepared, width: number, height
 		end
 	end
 	local data = scratch.data
+	-- A zero-initialized RGBA buffer already has the exact RGB channels
+	-- for a stack of black layers. Animated workspaces are cleared above.
+	if black then
+		for i, a in alpha do
+			if a > 0 then
+				buffer.writeu8(data, i * 4 - 1, math.round(math.clamp(a, 0, 1) * 255))
+				if run then alpha[i] = 0 end
+			end
+		end
+		return data, nil
+	end
 	for i = 1, count do
 		local a = alpha[i]
 		if a > 0 then
@@ -575,6 +618,9 @@ local function resizePixels(view: View, spec: Spec, p: Prepared, width: number, 
 	if start <= 0 then return nil, nil end
 	local strip = table.clone(p)
 	strip.columnOffset = start
+	-- The halo contributes to horizontal input spans only. Its output
+	-- columns come from the previous image and are never sampled vertically.
+	strip.discardLeft = halo
 	strip.pw -= start
 	local right, failure = view.rasterize(view, spec, strip, width, height)
 	if not right then return nil, failure end
