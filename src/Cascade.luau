@@ -1,3 +1,4 @@
+--!optimize 2
 --!strict
 
 local Types = require(script.Parent.Types)
@@ -8,6 +9,7 @@ local Keyframes = require(script.Parent.Keyframes)
 
 type Layer = { order: { string }, children: { [string]: Layer } }
 type Winner = Types.CascadeCandidate
+export type Matches = { [string]: { Winner } }
 -- Root-private selections share immutable prepared candidates. Weak keys let
 -- replaced inline candidates retire without extending their source lifetime.
 -- Omit this cache when callers need independently mutable declarations.
@@ -408,16 +410,15 @@ end
 
 -- Predicate reordering requires a read-only dependency observer. Direct calls
 -- preserve their existing observation order unless they explicitly opt in.
-function Cascade.compute(
+function Cascade.matchRules(
 	sheet: Types.PreparedSheet,
 	node: Types.Node,
 	matchCondition: Types.MatchCondition,
 	diagnose: Types.Diagnose,
 	pseudoElement: string?,
 	observe: Selectors.Observer?,
-	selections: SelectionCache?,
 	anchorsFirst: boolean?
-): ({ [string]: Types.Declaration }, Types.Rollback, Types.RemapCascade)
+): Matches
 	local candidates: { [string]: { Winner } } = {}
 	local matches = if anchorsFirst then Selectors.matchesPrepared else Selectors.matches
 	local scope = node
@@ -498,10 +499,20 @@ function Cascade.compute(
 			end
 		end
 	end
-	if pseudoElement == nil and node.inlineCandidates then
-		for _, candidate in node.inlineCandidates do
+	return candidates
+end
+
+-- Keep the rule matches immutable across inline changes. Copy only the
+-- affected lists so earlier rollback/remap closures retain their inputs.
+function Cascade.resolve(matches: Matches, inline: { Winner }?, selections: SelectionCache?)
+	: ({ [string]: Types.Declaration }, Types.Rollback, Types.RemapCascade)
+	local candidates = matches
+	if inline then
+		candidates = table.clone(matches)
+		for _, candidate in inline do
 			local property = candidate.declaration.property
 			local values = candidates[property] or {}
+			if values == matches[property] then values = table.clone(values) end
 			candidates[property] = values
 			table.insert(values, candidate)
 		end
@@ -552,6 +563,20 @@ function Cascade.compute(
 	end
 	local result, rollback = selectCandidates(candidates, selections)
 	return result, rollback, remap
+end
+
+function Cascade.compute(
+	sheet: Types.PreparedSheet,
+	node: Types.Node,
+	matchCondition: Types.MatchCondition,
+	diagnose: Types.Diagnose,
+	pseudoElement: string?,
+	observe: Selectors.Observer?,
+	selections: SelectionCache?,
+	anchorsFirst: boolean?
+): ({ [string]: Types.Declaration }, Types.Rollback, Types.RemapCascade)
+	local matches = Cascade.matchRules(sheet, node, matchCondition, diagnose, pseudoElement, observe, anchorsFirst)
+	return Cascade.resolve(matches, if pseudoElement == nil then node.inlineCandidates else nil, selections)
 end
 
 Cascade.outranks = beats

@@ -50,6 +50,7 @@ export type RootOptions = {
 }
 
 type CascadeResult = {
+	matches: Cascade.Matches?,
 	inputs: { [Node]: number }?,
 	localInputs: boolean?,
 	localValues: { [string]: boolean | string }?,
@@ -97,7 +98,6 @@ local function sameLocalInputs(cached: CascadeResult, node: Node): boolean
 		or cached.tag ~= node.tag
 		or cached.id ~= node.id
 		or cached.className ~= node.className
-		or cached.inlineCandidates ~= node.inlineCandidates
 	then
 		return false
 	end
@@ -736,7 +736,7 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 						return fonts:getMetrics(style)
 					end
 				end
-				local computeCascade = Profiler.wrap(self._options.onProfile, "style.match", Cascade.compute)
+				local matchRules = Profiler.wrap(self._options.onProfile, "style.match", Cascade.matchRules)
 				local computeValues = Profiler.wrap(self._options.onProfile, "style.values", Variables.compute)
 				local computeAxes = Profiler.wrap(self._options.onProfile, "style.axes", Variables.compute)
 				local inheritAxes = Profiler.wrap(self._options.onProfile, "style.axes", inheritedAxes)
@@ -791,9 +791,6 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					while scope.parent do
 						scope = scope.parent
 					end
-					if cached and not pseudoElement and cached.inlineCandidates ~= node.inlineCandidates then
-						cached = nil
-					end
 					if cached and (fullInvalidation or inputInvalidation) then
 						if not cached.inputs or cached.scope ~= scope then
 							cached = nil
@@ -815,8 +812,10 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							end
 						end
 					end
+					local inline = if pseudoElement == nil then node.inlineCandidates else nil
+					local changedInline = cached and cached.inlineCandidates ~= inline
 					if
-						cached
+						cached and not changedInline
 						and cached.computed
 						and self._options.fontSizeKeywords == nil
 						and self._options.initialFontMetrics == nil
@@ -839,13 +838,15 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					local winners: { [string]: Types.Declaration }
 					local rollback: Types.Rollback
 					local remap: Types.RemapCascade
-					if cached then
+					if cached and not changedInline then
 						winners, rollback, remap = cached.winners, cached.rollback, cached.remap
 					else
-						local inputs: { [Node]: number } = { [node] = self._selectorVersions[node] }
+						local retained = cached and cached.matches
+						local inputs: { [Node]: number } = if retained and cached and cached.inputs
+							then cached.inputs else { [node] = self._selectorVersions[node] }
 						-- This observer only records reads, so conjunctive requirements
 						-- can reject an unrelated node before a relational traversal.
-						winners, rollback, remap = computeCascade(
+						local matches = retained or matchRules(
 							self._sheet,
 							node,
 							matchCondition,
@@ -854,9 +855,9 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 							function(input: Node)
 								inputs[input] = self._selectorVersions[input]
 							end,
-							self._selections,
 							true
 						)
+						winners, rollback, remap = Cascade.resolve(matches, inline, self._selections)
 						if trackCascades and self._revision == revision then
 							entries = entries or {}
 							self._cascadeResults[node] = entries
@@ -877,7 +878,8 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 								inputs = inputs,
 								localInputs = localInputs,
 								localValues = if localInputs then localValues(node, states) else nil,
-								inlineCandidates = node.inlineCandidates,
+								matches = if inline then matches else nil,
+								inlineCandidates = inline,
 								scope = scope,
 								tag = node.tag,
 								id = node.id,
