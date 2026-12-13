@@ -1782,6 +1782,9 @@ function BlockScene.resolve(
 		else nil
 	local origins: { [SceneTypes.Key]: RelativePosition.Offset } = {}
 	local translations: { [SceneTypes.Key]: TranslationTransform.Result } = {}
+	-- Track the transforms that can change a positioned box's local geometry.
+	local transformInputs: { [Types.Node]: boolean } = {}
+	plan.transformInputs = transformInputs
 	local listOffsets: { [SceneTypes.Key]: { [Types.Node]: RelativePosition.Offset } } = {}
 	local function translation(key: SceneTypes.Key): (TranslationTransform.Result?, string?)
 		if translations[key] then
@@ -1891,6 +1894,9 @@ function BlockScene.resolve(
 				local motion = if motions then motions[ancestor] else nil
 				local requirements = snapshot.transformTransitions
 				local requirement = if requirements then requirements[ancestor] else nil
+				-- Even an identity transform can make a static ancestor a
+				-- containing block. Positioned ancestors already establish one.
+				if position == "static" then transformInputs[ancestor] = true end
 				if
 					position ~= "static"
 					or transformed.establishesContext
@@ -1921,6 +1927,27 @@ function BlockScene.resolve(
 					break
 				end
 				ancestor = ancestor.parent
+			end
+			-- Absolute placement subtracts the render parent's origin from the
+			-- containing block's origin. Their shared path cancels, including
+			-- transforms above a positioned pseudo-element's parent. Fixed
+			-- boxes have a viewport origin and depend on the entire path.
+			local cursor: SceneTypes.Key? = entry.parent
+			while cursor and cursor ~= ancestor do
+				local parent = plan.boxes[cursor]
+				if not parent then return "absolute-render-parent-geometry-required" end
+				transformInputs[parent.node] = true
+				cursor = parent.parent
+			end
+			if ancestor and not cursor then
+				-- Logical and render ancestry diverged. Keep both paths.
+				local key: SceneTypes.Key? = ancestor
+				while key do
+					local parent = plan.boxes[key]
+					if not parent then return "absolute-render-parent-geometry-required" end
+					transformInputs[parent.node] = true
+					key = parent.parent
+				end
 			end
 			local units = lengths(source, snapshot, settings, rootLengths.fontSize, rootLengths.lineHeight)
 			local content = keyword(source, "content", "normal")

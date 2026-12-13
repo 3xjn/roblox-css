@@ -62,7 +62,13 @@ export type Box = {
 	paintZIndex: number?,
 }
 export type List = { plan: ListLayout.Plan, views: { [Types.Node]: Key } }
-export type Plan = { boxes: { [Key]: Box }, lists: { [Key]: List }?, styles: { [Types.Node]: Types.ComputedStyle }? }
+export type Plan = {
+	boxes: { [Key]: Box },
+	lists: { [Key]: List }?,
+	styles: { [Types.Node]: Types.ComputedStyle }?,
+	-- Absence means the provider did not certify its positioning reads.
+	transformInputs: { [Types.Node]: boolean }?,
+}
 export type Snapshot = {
 	revision: number,
 	-- Default-host epoch for non-style geometry inputs. Omission disables

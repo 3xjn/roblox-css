@@ -310,7 +310,11 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		then
 			return nil
 		end
-		if not sameLayout(previous.styles[node], snapshot.styles[node]) then
+		-- Transform-only updates still go through native preparation and
+		-- playback. Reuse geometry only when the formatter certified that
+		-- positioning never consumed this transform in the retained plan.
+		local transformInputs = previous.plan.transformInputs
+		if not sameLayout(previous.styles[node], snapshot.styles[node], transformInputs ~= nil and not transformInputs[node]) then
 			local source = previous.plan.boxes[node]
 			if source and not source.outOfFlow and LayoutStyles.sameExcept(previous.styles[node], snapshot.styles[node], "height") then
 				if boxes then return nil end
@@ -395,11 +399,17 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		unchanged = unchanged and current == old
 		private[node] = current
 	end
-	if
-		not sameAnimations(previous.animations, snapshot.animations)
-		or not sameAnimationValue(previous.transformContexts, transformContexts(snapshot, private))
-	then
-		return nil
+	if not sameAnimations(previous.animations, snapshot.animations) then return nil end
+	local contexts = transformContexts(snapshot, private)
+	if not sameAnimationValue(previous.transformContexts, contexts) then
+		local inputs = previous.plan.transformInputs
+		if not inputs then return nil end
+		for node in inputs do
+			if previous.transformContexts[node] ~= contexts[node] then return nil end
+		end
+		-- A transition may end without any change to the computed style.
+		-- Native preparation still needs to retire the transient context.
+		unchanged = false
 	end
 	local plan = table.clone(previous.plan)
 	if heights then
@@ -431,6 +441,7 @@ local function reuse(previous: State, snapshot: SceneTypes.Snapshot, inputs: Inp
 		before.nativeControl = node.nativeControl
 	end
 	previous.placeholders = placeholders
+	previous.transformContexts = contexts
 	previous.animations = snapshot.animations
 	previous.plan, previous.styles, previous.pseudos = plan, table.clone(snapshot.styles), nextPseudos
 	return plan
