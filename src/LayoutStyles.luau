@@ -32,6 +32,7 @@ local function sameTokens(a: { Types.ValueToken }?, b: { Types.ValueToken }?): b
 		if
 			token.kind ~= other.kind
 			or token.value ~= other.value
+			or token.identifier ~= other.identifier
 			or token.unit ~= other.unit
 			or token.quote ~= other.quote
 			or token.syntaxType ~= other.syntaxType
@@ -48,6 +49,8 @@ local function sameTokens(a: { Types.ValueToken }?, b: { Types.ValueToken }?): b
 	end
 	return true
 end
+
+LayoutStyles.sameTokens = sameTokens
 
 local function sameArray(a: { number }, b: { number }): boolean
 	if #a ~= #b then

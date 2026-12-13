@@ -1,6 +1,7 @@
 --!strict
 
 local Types = require(script.Parent.Types)
+local sameTokens = require(script.Parent.LayoutStyles).sameTokens
 local SceneDependencies = {}
 
 -- Insets are consumed by formatting. After a certified inset-only update,
@@ -11,13 +12,16 @@ function SceneDependencies.insetProjection(style: Types.ComputedStyle, base: Typ
 	paintBases[style] = paintBases[base] or base
 end
 
--- A path certifies the paint style/parent context, including ancestors
--- that did not themselves produce a native box.
+-- ScenePreparation consumes the local style for boxes and glyph runs.
+-- Its only style read up the logical parent chain is foreground(): color
+-- tokens and their resolution failure, including ancestors without boxes.
+-- Geometry, clipping, resources and hidden parents are checked separately.
 export type Path = {
 	read node: Types.Node,
 	read style: Types.ComputedStyle?,
 	read parent: Types.Node?,
-	read ancestor: Path?,
+	read parentColor: {}?,
+	read color: {},
 }
 export type Paths = { [Types.Node]: Path }
 export type Reader = (Types.Node) -> Path?
@@ -49,10 +53,20 @@ function SceneDependencies.create(styles: { [Types.Node]: Types.ComputedStyle },
 		local path: Path
 		local style = styles[node]
 		local paint = if style then paintBases[style] or style else nil
-		if old and old.style == paint and old.parent == parent and old.ancestor == ancestor then
+		local parentColor = if ancestor then ancestor.color else nil
+		local sameParent = old and old.parent == parent and old.parentColor == parentColor
+		if old and sameParent and old.style == paint then
 			path = old
 		else
-			path = { node = node, style = paint, parent = parent, ancestor = ancestor }
+			-- Keep a token, never the old path or an old tree. Missing styles
+			-- must invalidate even when neither snapshot specifies a color.
+			local color = {}
+			if old and sameParent and old.style and paint
+				and sameTokens(old.style.properties.color, paint.properties.color)
+				and old.style.unresolved.color == paint.unresolved.color then
+				color = old.color
+			end
+			path = { node = node, style = paint, parent = parent, parentColor = parentColor, color = color }
 		end
 		paths[node] = path
 		return path
