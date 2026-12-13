@@ -49,6 +49,7 @@ export type RootOptions = {
 	displayDefaults: { [string]: string }?,
 }
 
+type SelectorChanges = { base: number, fields: { [string]: number } }
 type CascadeResult = {
 	matches: Cascade.Matches?,
 	inputs: { [Node]: number }?,
@@ -662,6 +663,7 @@ function StyleRoot.new(sheet: Stylesheet, options: RootOptions?, workQueue: Work
 		_cascadeResults = {} :: { [Node]: { [string]: CascadeResult } },
 		_selections = setmetatable({}, { __mode = "k" }) :: Cascade.SelectionCache,
 		_selectorVersions = {} :: { [Node]: number },
+		_selectorChanges = {} :: { [Node]: SelectorChanges },
 		_selectorObservers = {} :: { [Node]: { [Node]: number } },
 		_metrics = {} :: { [Node]: Typography.Metrics },
 		_scopedStates = if canScopeInputs(settings) then scopedStates else {} :: { [string]: boolean },
@@ -839,24 +841,26 @@ function StyleRoot._invalidate(self: Root, full: boolean?, retainSelectors: bool
 					while scope.parent do
 						scope = scope.parent
 					end
-					if cached and (fullInvalidation or inputInvalidation) then
+					if cached and (fullInvalidation or inputInvalidation or cascadeTargets[target]) then
 						if not cached.inputs or cached.scope ~= scope then
 							cached = nil
 						else
 							if not sameLocalInputs(cached, node) then
 								for input, version in cached.inputs do
-									if self._selectorVersions[input] ~= version then
+									if self._selectorVersions[input] == version then continue end
+									local delta = self._selectorChanges[input]
+									if not delta or version < delta.base then
 										cached = nil
 										break
 									end
+									-- Include reads from unsuccessful selectors: a changed
+									-- predicate can make a previously losing rule win.
+									local relevant = false
+									for field, changed in delta.fields do
+										if changed > version and cached.states[field] then relevant = true; break end
+									end
+									if relevant then cached = nil; break end
 								end
-							end
-						end
-					elseif cached and cascadeTargets[target] then
-						for state in changedStates do
-							if cached.states[state] then
-								cached = nil
-								break
 							end
 						end
 					end
@@ -1231,9 +1235,21 @@ function StyleRoot.invalidate(self: Root, full: boolean?)
 	self:_invalidate(full, false)
 end
 
-local function touch(self: Root, node: Node?, localChange: boolean?)
+local function touch(self: Root, node: Node?, localChange: boolean?, fields: { [string]: boolean }?)
 	if node then
-		self._selectorVersions[node] = (self._selectorVersions[node] or 0) + 1
+		local previous = self._selectorVersions[node] or 0
+		self._selectorVersions[node] = previous + 1
+		-- Relations, text and selector anchors invalidate the entire history.
+		-- Only remember names referenced by this sheet, never arbitrary user data.
+		if fields and not fields["@dir"] then
+			local delta = self._selectorChanges[node] or { base = previous, fields = {} }
+			for field in fields do
+				if self._scopedStates[field] ~= nil then delta.fields[field] = previous + 1 end
+			end
+			self._selectorChanges[node] = delta
+		else
+			self._selectorChanges[node] = nil
+		end
 		dirtyPath(self, node)
 		local observers = if not localChange then self._selectorObservers[node] else nil
 		if observers then
@@ -1343,7 +1359,7 @@ function StyleRoot.setState(self: Root, node: Node, name: string, active: boolea
 	end
 	node.states[name] = if active then true else nil
 	local scoped = canScopeInputs(self._options) and self._scopedStates[name] == true
-	touch(self, node, scoped)
+	touch(self, node, scoped, { [name] = true })
 	if scoped then
 		self._changedStates[name] = true
 		invalidateState(self, node)
@@ -1359,8 +1375,8 @@ function StyleRoot.setAttribute(self: Root, node: Node, name: string, value: str
 	end
 	node.attributes[name] = value
 	local key = StateInvalidation.attributeKey(name)
-	local scoped = canScopeInputs(self._options) and self._scopedStates[key] ~= false
-	touch(self, node, scoped)
+	local scoped = name ~= "dir" and canScopeInputs(self._options) and self._scopedStates[key] ~= false
+	touch(self, node, scoped, { [key] = true })
 	if scoped then
 		self._changedStates[key] = true
 		invalidateState(self, node)
@@ -1462,8 +1478,7 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 		and (options.className == nil or options.className == node.className)
 		and (options.text == nil or options.text == node.text)
 		and (options.textAfter == nil or TextSegments.same(options.textAfter, node.textAfter))
-		and (options.states == nil or sameInputs(node.states, options.states))
-	if sameStructure then
+	if sameStructure and (options.states == nil or sameInputs(node.states, options.states)) then
 		local attributes = options.attributes
 		local sameAttributes = attributes == nil or sameInputs(node.attributes, attributes)
 		if sameAttributes and (options.inlineStyle == nil or InlineStyle.equal(node.inlineStyle, options.inlineStyle)) then
@@ -1495,7 +1510,6 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 		end
 	end
 	local scoped = onlyScopedStatesChanged(node, options, self._scopedStates, canScopeInputs(self._options))
-	touch(self, node, scoped)
 	local previousStates = node.states
 	local previousAttributes = node.attributes
 	if options.inlineStyle then
@@ -1526,27 +1540,37 @@ function StyleRoot.update(self: Root, node: Node, options: NodeOptions)
 	if options.textAfter ~= nil then
 		node.textAfter = textAfter
 	end
-	if scoped then
+	if sameStructure then
+		local fields = {}
 		for name, value in previousAttributes do
 			if node.attributes[name] ~= value then
-				self._changedStates[StateInvalidation.attributeKey(name)] = true
+				fields[StateInvalidation.attributeKey(name)] = true
 			end
 		end
 		for name, value in node.attributes do
 			if previousAttributes[name] ~= value then
-				self._changedStates[StateInvalidation.attributeKey(name)] = true
+				fields[StateInvalidation.attributeKey(name)] = true
 			end
 		end
 		for name, value in previousStates do
 			if (value == true) ~= (node.states[name] == true) then
-				self._changedStates[name] = true
+				fields[name] = true
 			end
 		end
 		for name, value in node.states do
 			if (value == true) ~= (previousStates[name] == true) then
-				self._changedStates[name] = true
+				fields[name] = true
 			end
 		end
+		if fields["@dir"] then scoped = false end
+		touch(self, node, scoped, fields)
+		if scoped then
+			for name in fields do self._changedStates[name] = true end
+		end
+	else
+		touch(self, node)
+	end
+	if scoped then
 		invalidateState(self, node)
 	else
 		self:_invalidateInputs()
@@ -1606,6 +1630,7 @@ function StyleRoot.remove(self: Root, node: Node)
 		self._dirtyNodes[target] = nil
 		self._cascadeResults[target] = nil
 		self._selectorVersions[target] = nil
+		self._selectorChanges[target] = nil
 		self._selectorObservers[target] = nil
 		for _, child in target.children do
 			discard(child)
@@ -1788,6 +1813,7 @@ function StyleRoot.destroy(self: Root)
 	table.clear(self._propertyDefaults)
 	table.clear(self._selections)
 	table.clear(self._selectorVersions)
+	table.clear(self._selectorChanges)
 	table.clear(self._selectorObservers)
 	table.clear(self._scopedStates)
 	table.clear(self._displayDefaults)
@@ -1839,6 +1865,7 @@ export type Root = typeof(setmetatable(
 		_cascadeResults: { [Node]: { [string]: CascadeResult } },
 		_selections: Cascade.SelectionCache,
 		_selectorVersions: { [Node]: number },
+		_selectorChanges: { [Node]: SelectorChanges },
 		_selectorObservers: { [Node]: { [Node]: number } },
 		_metrics: { [Node]: Typography.Metrics },
 		_scopedStates: { [string]: boolean },
